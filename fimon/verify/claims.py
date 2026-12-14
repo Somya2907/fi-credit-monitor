@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Direction = Literal["up", "down", "flat"]
 Unit = Literal["usd", "usd_mm", "usd_bn", "bp", "pct", "y", "x", "count"]
@@ -87,6 +87,16 @@ class Extraction(BaseModel):
     directional: list[DirectionContext]
     causal: list[int]
     unparsed: list[UnparsedQuantity | int] = Field(default_factory=list)
+
+    @field_validator("directional", mode="before")
+    @classmethod
+    def _drop_directionless(cls, items):
+        """A directional claim with no direction (null, or a word outside up/down/flat) says
+        nothing checkable: drop it alone rather than void the whole extraction. Its sentence's
+        numbers are still checked through their anchors."""
+        if not isinstance(items, list):
+            return items
+        return [i for i in items if not isinstance(i, dict) or i.get("direction") in ("up", "down", "flat")]
 
 
 def sentences(text: str) -> list[str]:

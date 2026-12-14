@@ -21,7 +21,8 @@ import re
 
 _TENOR = r"\d+[ymYM]"
 _TENOR_BEFORE = re.compile(rf"(?<![\w.~])({_TENOR})\b(?P<gap>[^\d;,]{{0,14}})$")
-_TENOR_AFTER = re.compile(rf"^ ({_TENOR})\b")
+_APPROX = r"(?:≈|~|about\s+|around\s+|roughly\s+|approx\.?\s+)"
+_TENOR_AFTER = re.compile(rf"^ \(?(?P<approx>{_APPROX})?({_TENOR})\b")
 
 # Direction verbs. P&L verbs apply to dollar amounts; move verbs to bp, %, x and counts.
 _PNL_UP = r"added|adds|gained|gains|contributed|contributes|earned|generat\w+"
@@ -52,9 +53,10 @@ def _value(text: str) -> float:
 
 
 def bound_tenor(before: str, after: str) -> str | None:
-    """The tenor a number is written against: '$290.4mm 2y' or '3y fell 1 bp'."""
+    """The tenor a number is written against: '$290.4mm 2y', '1.4 bp (≈1y)' or '3y fell 1 bp'.
+    An approximate tenor ('≈1y', '~15y') comes back as '≈1y': it names the nearest bucket."""
     if m := _TENOR_AFTER.match(after):
-        return m[1].lower()
+        return ("≈" if m["approx"] else "") + m[2].lower()
     if m := _TENOR_BEFORE.search(before):
         return m[1].lower()
     return None
@@ -158,3 +160,63 @@ def ranked_superlatives(sentence: str) -> list[dict]:
             ends = [b.start() for b in _CLAUSE_BREAK.finditer(sentence) if b.start() >= m.end()] + [len(sentence)]
             out.append({"phrase": m[0], "clause": sentence[max(starts):min(ends)], "field": field, "extreme": extreme})
     return out
+
+
+def tenor_years(label: str) -> float | None:
+    """'3M' -> 0.25, '10y' -> 10.0, '0.949y' or '0.949' (a maturity bucket) -> 0.949."""
+    m = re.fullmatch(r"\s*≈?(\d+(?:\.\d+)?)\s*([ymYM]?)\s*", str(label))
+    if not m:
+        return None
+    return float(m[1]) / 12 if m[2] in ("m", "M") else float(m[1])
+
+
+_SPAN = re.compile(
+    rf"(?:\bfrom\s+(?:the\s+)?(?P<a>{_TENOR})\s+(?:through|to|thru)\s+(?:the\s+)?(?P<b>{_TENOR})\b"
+    rf"|\b(?P<c>{_TENOR})\s*[–-]\s*(?P<d>{_TENOR})\b"
+    rf"|\b(?P<c2>{_TENOR})\s+(?:through|thru)\s+(?P<d2>{_TENOR})\b"
+    rf"|\bfrom\s+(?:the\s+)?(?P<e>{_TENOR})\s+(?:out(?:ward)?|onward|and\s+(?:longer|beyond|out))\b)",
+    re.IGNORECASE)
+
+
+def tenor_span(clause: str, near: tuple[int, int] | None = None) -> tuple[float, float] | None:
+    """The tenors a range or group statement covers, when the text names them:
+    'from 2y through 30y', '2y–30y', '2y through 30y', 'from 1y outward' (no upper end).
+    With `near` (the range's start and end in the clause), the span closest to it wins,
+    preferring one written after it: '... (1M–6M) and fell 4–5 bp from 2y through 30y'."""
+    spans = list(_SPAN.finditer(clause))
+    if not spans:
+        return None
+    if near is None:
+        m = spans[0]
+    else:
+        start, end = near
+        m = min(spans, key=lambda s: s.start() - end if s.start() >= end else 1000 + start - s.end())
+    if m["e"]:
+        return tenor_years(m["e"]), float("inf")
+    a, b = (m["a"], m["b"]) if m["a"] else (m["c"], m["d"]) if m["c"] else (m["c2"], m["d2"])
+    lo, hi = tenor_years(a), tenor_years(b)
+    return (min(lo, hi), max(lo, hi)) if lo is not None and hi is not None else None
+
+
+def clause_around(sentence: str, phrase: str) -> str:
+    """The clause of a sentence (split at ';' and 'while') that contains phrase."""
+    for part in re.split(r";|\bwhile\b|\bwhereas\b", sentence):
+        if phrase and phrase in part:
+            return part
+    return sentence
+
+
+_FLAT_TO = re.compile(r"\b(?:unchanged|flat)\s+to\s+(?:(?P<word>up|down)\s+)?(?P<num>[-+−]?\d+(?:\.\d+)?)\s*bp",
+                      re.IGNORECASE)
+
+
+def flat_to(sentence: str) -> float | None:
+    """'unchanged to +1 bp', 'flat to up 1 bp', 'flat to -2 bp': the far end of a range that
+    starts at zero (signed). None if the sentence has no such phrase."""
+    m = _FLAT_TO.search(sentence)
+    if not m:
+        return None
+    value = float(m["num"].replace("−", "-"))
+    if m["word"] and m["word"].lower() == "down":
+        value = -abs(value)
+    return value

@@ -446,3 +446,80 @@ def test_superlatives(line, statuses):
     from fimon.verify.verifier import _superlatives
 
     assert [f.status for f in _superlatives(line, _rank_values())] == statuses
+
+
+def _curve_and_basis():
+    from fimon.verify.verifier import _values
+
+    curve = {"tenor_change_bp": {"1M": 0.0, "2M": 0.0, "3M": 1.0, "4M": 0.0, "6M": 1.0, "1Y": -1.0, "2Y": -4.0,
+                                 "3Y": -3.0, "5Y": -5.0, "7Y": -4.0, "10Y": -5.0, "20Y": -5.0, "30Y": -4.0}}
+    basis = {"treasury_basis_bp_by_maturity_y": {"0.949": 1.4, "1.637": 2.6, "2.594": 1.7, "3.888": 1.6,
+                                                 "6.056": 1.7, "8.676": 1.8, "15.303": 3.0, "25.678": 2.9}}
+    return {"E3": _values(curve), "E1": _values(basis)}
+
+
+def _range_claims(sentence, lo, hi, cited, scope_field=""):
+    from fimon.verify.claims import Claim
+
+    low = Claim(sentence, value=lo, unit="bp", cited_evidence=cited, number=str(lo), range_part="low",
+                direction="down", field=scope_field)
+    high = Claim(sentence, value=hi, unit="bp", cited_evidence=cited, number=f"{hi} bp", range_part="high",
+                 direction="down", field=scope_field)
+    return low, high
+
+
+@pytest.mark.parametrize("sentence, lo, hi, scope, status, needle", [
+    # the writer's recurring error: the 3y fell 3, so 4–5 is false even if the extractor's scope is wrong
+    ("CMT par yields fell 4–5 bp from 2y through 30y [E3].", 4, 5, ["tenor_change_bp.4M", "tenor_change_bp.2Y"],
+     "mismatch", "3Y"),
+    ("CMT par yields fell 3–5 bp from 2y through 30y [E3].", 3, 5, ["tenor_change_bp.1M"], "verified", ""),
+    # two spans in one clause: the one after the range is its scope
+    ("CMT par yields were unchanged to +1 bp at the front end (1M–6M) and fell 4–5 bp from 2y through 30y [E3].",
+     4, 5, ["tenor_change_bp.4M"], "mismatch", "3Y"),
+    ("CMT par yields were unchanged to +1 bp at the front end (1M–6M) and fell 3–5 bp from 2y through 30y [E3].",
+     3, 5, ["tenor_change_bp.4M"], "verified", ""),
+    # the extractor's scope too narrow: the text's span decides
+    ("From 1y outward, yields fell 3–5 bp [E3].", 3, 5, ["tenor_change_bp.5Y", "tenor_change_bp.10Y"],
+     "mismatch", "1Y"),
+])
+def test_range_scope_comes_from_the_named_tenor_span(sentence, lo, hi, scope, status, needle):
+    from fimon.verify.verifier import verify_range
+
+    low, high = _range_claims(sentence, lo, hi, ("E3",))
+    found = verify_range(low, high, scope, _curve_and_basis())
+    assert {f.status for f in found} == {status}
+    assert needle in found[0].reason
+
+
+def test_approximate_bucket_tenor_matches_the_nearest_bucket():
+    from fimon.verify.claims import Claim
+    from fimon.verify.verifier import _check
+
+    ev = _curve_and_basis()["E1"]
+    ok = Claim("x", value=1.4, unit="bp", entity="≈1y", number="1.4 bp", cited_evidence=("E1",))
+    assert _check(ok, ev, ev, hinted=False).status == "verified"
+    assert _check(replace(ok, entity="≈15y", value=3.0, number="3.0 bp"), ev, ev, hinted=False).status == "verified"
+    assert _check(replace(ok, value=3.0, number="3.0 bp"), ev, ev, hinted=False).status == "mismatch"
+    assert _check(replace(ok, entity="≈50y"), ev, ev, hinted=False).status == "mismatch"
+
+
+@pytest.mark.parametrize("sentence, status", [
+    ("CMT par yields were unchanged to +1 bp at the front end (1M–6M) [E3].", "verified"),
+    ("Front-end rates were unchanged [E3].", "mismatch"),       # the run-8 miss stays caught
+])
+def test_group_unchanged_to_plus_one(sentence, status):
+    from fimon.verify.claims import Claim
+    from fimon.verify.verifier import verify_group
+
+    claim = Claim(sentence, entity="front end", direction="flat", cited_evidence=("E3",), kind="direction")
+    scope = [f"tenor_change_bp.{t}" for t in ("1M", "2M", "3M", "4M", "6M")]
+    assert verify_group(claim, scope, _curve_and_basis()).status == status
+
+
+def test_directional_item_without_direction_is_dropped_alone():
+    from fimon.verify.claims import Extraction
+
+    ex = Extraction.model_validate({"numeric": [], "causal": [], "directional": [
+        {"sentence": 1, "field": "a", "direction": "down"}, {"sentence": 2, "field": "b", "direction": None},
+        {"sentence": 3, "field": "c", "direction": "sideways"}]})
+    assert [d.sentence for d in ex.directional] == [1]

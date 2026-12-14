@@ -15,7 +15,30 @@ def test_tenor_binding():
     assert wording.bound_tenor("3M and 6M rose 1 bp, and 3y fell ", " [E3].") == "3y"
     assert wording.bound_tenor("bucket hedge: $", " 2y, $32") == "2y"
     assert wording.bound_tenor("from 2y outward, 2y −4 bp, ", "") is None      # a number in between
-    assert wording.bound_tenor("ranging from 1.4 bp (~1y) to ", " (~15y)") is None
+    # approximate bucket tenors bind to the number before them, marked approximate
+    assert wording.bound_tenor("ranging from 1.4 bp (~1y) to ", " (~15y)") == "≈15y"
+    assert wording.bound_tenor("ranging from ", " (≈1y) t") == "≈1y"
+
+
+@pytest.mark.parametrize("clause, span", [
+    ("CMT par yields fell 4–5 bp from 2y through 30y", (2.0, 30.0)),
+    ("2y–30y yields fell 4–5 bp", (2.0, 30.0)),
+    ("yields fell 3–5 bp from 1y outward", (1.0, float("inf"))),
+    ("front end 1M through 6M was unchanged", (1 / 12, 0.5)),
+    ("basis widened 1.4–3.0 bp across maturities", None),
+])
+def test_tenor_span(clause, span):
+    assert wording.tenor_span(clause) == span
+
+
+@pytest.mark.parametrize("sentence, far", [
+    ("CMT par yields were unchanged to +1 bp at the front end (1M–6M) [E3].", 1.0),
+    ("front end flat to up 1 bp [E3].", 1.0),
+    ("front end flat to down 2 bp [E3].", -2.0),
+    ("front end was unchanged [E3].", None),
+])
+def test_flat_to(sentence, far):
+    assert wording.flat_to(sentence) == far
 
 
 @pytest.mark.parametrize("before,unit,expected", [

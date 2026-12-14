@@ -261,6 +261,19 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
     return finding
 
 
+def _range_span(low: Claim, high: Claim) -> tuple[float, float] | None:
+    """Tenors named in the range's own clause: '4–5 bp from 2y through 30y'."""
+    lo = re.sub(r"[^\d.]", "", low.number or "")
+    hi = re.sub(r"[^\d.]", "", high.number or "")
+    text = low.text
+    for part in re.split(r";|\bwhile\b|\bwhereas\b", text.replace("−", "-")):
+        m = lo and hi and re.search(rf"(?<![\d.]){re.escape(lo)}\s*\S*\s*(?:[–-]|to)\s*\$?{re.escape(hi)}(?![\d.])",
+                                    part)
+        if m:
+            return wording.tenor_span(part, near=(m.start(), m.end()))
+    return None
+
+
 def verify_range(low: Claim, high: Claim, scope: list[str],
                  evidence: dict[str, list[EvidenceValue]], bound: bool = False) -> list[Finding] | None:
     """A range ("fell 4–5 bp from 2y through 30y") holds only if every value in its scope lies
@@ -269,8 +282,17 @@ def verify_range(low: Claim, high: Claim, scope: list[str],
     if not low.cited_evidence or any(eid not in evidence for eid in low.cited_evidence):
         return None
     fields = {f.casefold() for f in (scope or (low.field or "", high.field or "")) if f}
-    values = [item for eid in low.cited_evidence for item in evidence[eid]
-              if item.field.casefold() in fields and (not low.unit or item.unit == low.unit)]
+    cited = [item for eid in low.cited_evidence for item in evidence[eid] if not low.unit or item.unit == low.unit]
+    if span := _range_span(low, high):
+        # The text names the tenors ("from 2y through 30y"): code sets the scope, not the extractor.
+        families = {f.rsplit(".", 1)[0] for f in fields if "." in f}
+        in_span = [item for item in cited
+                   if (not families or item.field.casefold().rsplit(".", 1)[0] in families)
+                   and (y := wording.tenor_years(item.field.rsplit(".", 1)[-1])) is not None
+                   and span[0] - 1e-9 <= y <= span[1] + 1e-9]
+        if len(in_span) >= (1 if bound else 2):
+            fields = {item.field.casefold() for item in in_span}
+    values = [item for item in cited if item.field.casefold() in fields]
     if len(values) < (1 if bound else 2):
         return None
     numbers = [(c.number or "").replace(",", "").lstrip("$") for c in (low, high)]
@@ -312,6 +334,14 @@ def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[Eviden
     if len(values) < 2:
         return None
     claim = replace(claim, field=f"group of {len(values)} fields")
+    if claim.direction == "flat" and (far := wording.flat_to(claim.text)) is not None:
+        # "unchanged to +1 bp": a range from zero, not a flat claim
+        lo, hi = sorted((0.0, far))
+        outside = [item for item in values if not lo - 0.5 <= item.value <= hi + 0.5]
+        if outside:
+            return Finding(claim, "mismatch", f"{outside[0].field} = {outside[0].value} is outside "
+                                              f"'unchanged to {far:+g} bp'")
+        return Finding(claim, "verified", f"All {len(values)} fields lie between 0 and {far:+g} bp")
     for item in values:
         if _direction(item.value) != claim.direction:
             return Finding(claim, "mismatch", f"{item.field} = {item.value} does not move {claim.direction}")
@@ -333,7 +363,18 @@ def _check(claim: Claim, candidates: list[EvidenceValue], cited: list[EvidenceVa
         candidates = [item for item in candidates if item.unit == claim.unit]
     if not candidates:
         return Finding(claim, "mismatch", "The cited output has no matching field and unit")
-    if claim.entity:
+    if claim.entity and claim.entity.startswith("≈"):
+        # "1.4 bp (≈1y)": the bucket nearest the stated tenor, within 20% (at least 0.5y)
+        want = wording.tenor_years(claim.entity)
+        years = {id(item): y for item in candidates for label in item.entities
+                 if (y := wording.tenor_years(label)) is not None}
+        close = [item for item in candidates if id(item) in years
+                 and abs(years[id(item)] - want) <= max(0.5, 0.2 * want)]
+        if not close:
+            return Finding(claim, "mismatch", f"No cited maturity bucket is close to {claim.entity}")
+        nearest = min(abs(years[id(item)] - want) for item in close)
+        candidates = [item for item in close if abs(years[id(item)] - want) == nearest]
+    elif claim.entity:
         entity = _entity_key(claim.entity)
         if all(word in _TENOR_WORDS for word in entity.split()):
             matched = candidates    # "CMT", "Treasury yields": the curve itself, not a record
