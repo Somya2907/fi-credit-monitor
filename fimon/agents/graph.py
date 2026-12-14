@@ -175,10 +175,20 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
     return g.compile()
 
 
+def run_config(trace: dict | None = None) -> dict:
+    """LangGraph config: the recursion limit, plus a run name, tags and metadata that LangSmith
+    records on the trace when tracing is on (they are ignored otherwise)."""
+    trace = trace or {}
+    tags = ["fimon", "daily-brief"] + ([f"as_of:{trace['as_of']}"] if trace.get("as_of") else [])
+    return {"recursion_limit": RECURSION_LIMIT, "run_name": "daily-brief", "tags": tags, "metadata": dict(trace)}
+
+
 def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date, *,
-                   prompt_caching: bool = False, verifier_model=None, verifier_pricing=None) -> dict:
+                   prompt_caching: bool = False, verifier_model=None, verifier_pricing=None,
+                   trace: dict | None = None) -> dict:
     """Run the graph. Never raises for guard or recursion stops: the result's status says
-    what happened (published, blocked, aborted: ...)."""
+    what happened (published, blocked, aborted: ...). `trace` is attached to the LangSmith trace
+    as metadata (run id, dates, models), so traces can be matched to brief_run.json."""
     graph = build_graph(model, toolbox, guard, as_of, prev, prompt_caching=prompt_caching,
                         verifier_model=verifier_model, verifier_pricing=verifier_pricing)
     init = {"messages": [SystemMessage(prompts.MONITOR_SYSTEM),
@@ -186,7 +196,7 @@ def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: 
     t0 = time.monotonic()
     final, status = {}, None
     try:
-        final = graph.invoke(init, config={"recursion_limit": RECURSION_LIMIT})
+        final = graph.invoke(init, config=run_config(trace))
         status = final.get("status")
     except GraphRecursionError:
         status = f"aborted: recursion limit ({RECURSION_LIMIT}) reached"

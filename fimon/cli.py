@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -30,12 +31,14 @@ from .engine.movers import curve_change, top_spread_movers
 from .engine.relval import relative_value
 from .engine.curve import TreasuryCurve
 from .engine.risk import STANDARD_SCENARIOS, Portfolio
+from .monitoring import freshness, health, runlog
 from .portfolio import DEFAULT_ALLOCATION, apply_call_adjustments, clean_holdings, model_portfolio
 from .validate import compare, fund_level_check, summarize
 
 ROOT = Path(__file__).resolve().parents[1]
 SNAP = ROOT / "data" / "snapshots"
 REPORTS = ROOT / "reports"
+RUNLOG = REPORTS / "runs.sqlite"           # run log (git-ignored with reports/)
 
 
 # --------------------------------------------------------------------------- fetch
@@ -405,21 +408,34 @@ def run_brief(day: date, prev: date | None = None, model=None, verifier_model=No
     guard = RunGuard(cfg.price_in_per_mtok, cfg.price_out_per_mtok, cost_cap_usd=cfg.cost_cap_usd,
                      cache_read_multiplier=cfg.cache_read_multiplier,
                      cache_write_multiplier=cfg.cache_write_multiplier)
+    warnings = freshness.check(state.data, state.as_of, state.prev, date.today(),
+                               credit_available=state.credit is not None)
+    for w in warnings:
+        print(f"  data check: {w}")
+    trace = {"run_id": ledger.run_id, "as_of": state.as_of.isoformat(), "prev": state.prev.isoformat(),
+             "model": cfg.model, "verifier_model": vcfg.model if vcfg else cfg.model}
+    run_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     res = generate_brief(model, Toolbox(state, ledger, guard), guard, state.as_of, state.prev,
-                         prompt_caching=cfg.prompt_caching, verifier_model=verifier_model, verifier_pricing=vcfg)
+                         prompt_caching=cfg.prompt_caching, verifier_model=verifier_model, verifier_pricing=vcfg,
+                         trace=trace)
 
     out = REPORTS / day.isoformat()
     out.mkdir(parents=True, exist_ok=True)
     ledger.save(out / "ledger.jsonl")
     run = {"run_id": ledger.run_id, "date": day.isoformat(), "prev": state.prev.isoformat(),
            "model": cfg.model, "verifier_model": vcfg.model if vcfg else cfg.model,
-           "engine_state_build_s": round(build_s, 1), **res}
+           "engine_state_build_s": round(build_s, 1), "run_at": run_at,
+           "tracing": {"enabled": os.environ.get("LANGSMITH_TRACING", "").lower() == "true",
+                       "project": os.environ.get("LANGSMITH_PROJECT")},
+           "data_check": {"as_of": _data_as_of(state), "warnings": warnings}, **res}
     (out / "brief_run.json").write_text(json.dumps(run, indent=1, default=str))
+    with runlog.connect(RUNLOG) as con:
+        runlog.record(con, run, source=str(out))
     for stale in ("brief.md", "brief_blocked.md"):
         (out / stale).unlink(missing_ok=True)
     if res["draft"]:
         name = "brief.md" if res["status"] == "published" else "brief_blocked.md"
-        (out / name).write_text(render_brief(state, ledger, res))
+        (out / name).write_text(render_brief(state, ledger, run))
     g = res["guard"]
     print(f"  status: {res['status']} | {g['n_tool_calls']} tool calls, {res['n_evidence']} evidence entries | "
           f"{g['tokens_in']:,} in ({g['cache_read']:,} cached reads) / "
@@ -432,13 +448,22 @@ def run_brief(day: date, prev: date | None = None, model=None, verifier_model=No
     return run
 
 
+def _data_as_of(state) -> str:
+    meta = state.data.get(state.as_of.isoformat(), {})
+    return meta.get("holdings_as_of") or state.as_of.isoformat()
+
+
 def render_brief(state, ledger, res) -> str:
-    """The writer's draft plus a header and the evidence index (written by code, not the LLM)."""
+    """The writer's draft plus a header, data check, evidence index and run-health footer
+    (all written by code, not the LLM)."""
     alloc = " + ".join(f"${v / 1e6:,.0f}mm {k}" for k, v in state.allocation.items())
     head = [f"# Daily portfolio brief: {state.as_of}", "",
             f"*Model portfolio of real iShares holdings ({alloc}); changes since {state.prev}. "
             f"Every number cites an evidence entry [E#]: a tool output recorded in `ledger.jsonl` "
             f"(run {ledger.run_id}).*", ""]
+    warnings = res.get("data_check", {}).get("warnings", [])
+    if warnings:
+        head += ["> **Data check:** " + "; ".join(w[0].upper() + w[1:] for w in warnings) + ".", ""]
     if res["status"] != "published":
         reason = res.get("stop_reason")
         head += [f"> **Not published ({res['status']}).**"
@@ -451,12 +476,27 @@ def render_brief(state, ledger, res) -> str:
                f"{res['revisions']} revision(s); status {res['status']}."]
     if res["status"] != "published":
         ev += ["", "Failed checks:"] + [f"- {f['problem']}: \"{f['sentence']}\"" for f in res["failures"]]
+    ev += ["", f"*{health.footer(res, res.get('data_check', {}).get('as_of') or state.as_of, warnings)}*"]
     return "\n".join(head) + "\n" + res["draft"].strip() + "\n" + "\n".join(ev) + "\n"
+
+
+def run_runlog() -> dict:
+    """Log any brief_run.json not logged yet (reports/<date>/ and reports/evals/runs/), then print
+    the run log and its summary: publish rate, cost and latency p50/p95, failures, verifier pass rate."""
+    files = [*REPORTS.glob("*/brief_run.json"), *REPORTS.glob("evals/runs/*/brief_run.json")]
+    with runlog.connect(RUNLOG) as con:
+        added = runlog.import_runs(con, files)
+        print(f"Run log {RUNLOG.relative_to(ROOT)}: {added} run(s) added\n")
+        print(runlog.table(con))
+        stats = runlog.summary(con)
+    print("\n" + "  ".join(f"{k}={v}" for k, v in stats.items()))
+    return stats
 
 
 def main():
     ap = argparse.ArgumentParser(prog="fimon")
-    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "brief", "all"])
+    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "brief", "runlog",
+                                    "all"])
     ap.add_argument("--top", type=int, default=40, help="credit: number of issuers by weight")
     ap.add_argument("--date", type=date.fromisoformat)
     ap.add_argument("--from", dest="d_from", type=date.fromisoformat, help="changes: start snapshot")
@@ -473,6 +513,9 @@ def main():
         return
     if a.cmd == "credit":
         run_credit(a.date or latest_snapshot(), a.top)
+        return
+    if a.cmd == "runlog":
+        run_runlog()
         return
     if a.cmd == "brief":
         run_brief(a.date or latest_snapshot(), a.d_from)

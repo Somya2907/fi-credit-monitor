@@ -402,6 +402,9 @@ def test_rendered_brief_has_evidence_index_and_blocked_banner(state):
     md = render_brief(state, tb.ledger, res)
     assert md.startswith(f"# Daily portfolio brief: {D1}") and "Not published (blocked)" in md
     assert "- **E1** `get_pnl_attribution()`" in md and "Failed checks:" in md
+    assert "Run health: " in md and "data as of" in md and "Data check" not in md
+    md = render_brief(state, tb.ledger, {**res, "data_check": {"as_of": str(D1), "warnings": ["curve is stale"]}})
+    assert "> **Data check:** Curve is stale." in md and md.rstrip().endswith("1 data warning*")
 
 
 def test_bedrock_model_uses_the_anthropic_bedrock_client(monkeypatch):
