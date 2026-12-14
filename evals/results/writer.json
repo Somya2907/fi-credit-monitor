@@ -1,0 +1,20 @@
+{
+ "first_drafts": 11,
+ "first_draft_errors": 13,
+ "errors_per_first_draft": 1.18,
+ "first_drafts_with_any_error": 7,
+ "errors_by_type": {
+  "false_range": 5,
+  "derived_count": 5,
+  "false_group_direction": 2,
+  "wrong_citation": 1
+ },
+ "first_draft_claims_logged": 944,
+ "errors_per_100_logged_claims": 1.27,
+ "published_briefs": 4,
+ "published_errors": 2,
+ "phase4_published_briefs": 3,
+ "phase4_published_errors": 1,
+ "blocked_briefs": 7,
+ "adjudication": "First-draft writer errors adjudicated by Claude (Opus 5.5) from the run logs on 2026-12-14: every verifier flag was checked against the cited evidence, and every first draft was scanned for ranges, counts in words and 'unchanged/flat' claims. A flag counts as a writer error only if the sentence is false or unsupported by the evidence. Not human-reviewed."
+}

@@ -1,0 +1,24 @@
+{
+ "verifier_model": "bedrock:global.anthropic.claude-sonnet-4-6",
+ "cases": [
+  "2026-12-11",
+  "2026-12-10"
+ ],
+ "copies_per_case": 0,
+ "seed": 7,
+ "errors_injected": 0,
+ "errors_caught": 0,
+ "catch_rate": null,
+ "by_type": {},
+ "clean": {
+  "verification_passes": 4,
+  "claims": 447,
+  "flagged": 1,
+  "false_alarm_rate_per_claim": 0.0022,
+  "briefs_with_any_false_alarm": 1
+ },
+ "collateral_flags_in_injected_copies": 0,
+ "cost_usd": 0.4762,
+ "llm_calls": 8,
+ "minutes": 1.8
+}

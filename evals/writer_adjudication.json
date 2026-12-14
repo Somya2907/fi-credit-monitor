@@ -1,0 +1,142 @@
+{
+ "note": "First-draft writer errors adjudicated by Claude (Opus 5.5) from the run logs on 2026-12-14: every verifier flag was checked against the cited evidence, and every first draft was scanned for ranges, counts in words and 'unchanged/flat' claims. A flag counts as a writer error only if the sentence is false or unsupported by the evidence. Not human-reviewed.",
+ "runs": [
+  {
+   "run": "phase3_run",
+   "verifier": "citation check (Phase 3)",
+   "status": "published",
+   "errors": [
+    {
+     "type": "false_range",
+     "what": "'fell 4-5 bp from 2y through 30y': the 3y fell 3 bp"
+    }
+   ],
+   "published_errors": [
+    {
+     "type": "false_range",
+     "what": "'fell 4-5 bp from 2y through 30y'"
+    }
+   ]
+  },
+  {
+   "run": "phase4_run1",
+   "verifier": "Phase 4, Opus extraction",
+   "status": "blocked",
+   "errors": [
+    {
+     "type": "false_range",
+     "what": "'fell 4-5 bp from 2y through 30y'"
+    },
+    {
+     "type": "derived_count",
+     "what": "'Seven issuers are flagged': a count the writer made"
+    },
+    {
+     "type": "derived_count",
+     "what": "'triggers all three rules'"
+    }
+   ]
+  },
+  {
+   "run": "phase4_run2_sonnet",
+   "verifier": "Phase 4, Sonnet",
+   "status": "blocked",
+   "errors": [
+    {
+     "type": "false_group_direction",
+     "what": "'Front-end rates were unchanged': 3M and 6M rose 1 bp"
+    }
+   ]
+  },
+  {
+   "run": "phase4_run3_sonnet",
+   "verifier": "Phase 4, Sonnet",
+   "status": "blocked",
+   "errors": [
+    {
+     "type": "derived_count",
+     "what": "'Seven issuers are flagged'"
+    },
+    {
+     "type": "derived_count",
+     "what": "'all three rules triggered'"
+    }
+   ]
+  },
+  {
+   "run": "phase4_run4_sonnet",
+   "verifier": "Phase 4, Sonnet",
+   "status": "blocked",
+   "errors": [
+    {
+     "type": "false_range",
+     "what": "'fell 4-5 bp from 2y through 30y'"
+    },
+    {
+     "type": "derived_count",
+     "what": "'Seven issuers are flagged'"
+    }
+   ]
+  },
+  {
+   "run": "phase4_run5_sonnet",
+   "verifier": "Phase 4, Sonnet",
+   "status": "blocked",
+   "errors": []
+  },
+  {
+   "run": "phase4_run6_sonnet",
+   "verifier": "Phase 4, Sonnet",
+   "status": "blocked",
+   "errors": []
+  },
+  {
+   "run": "phase4_run7_sonnet",
+   "verifier": "Phase 4, Sonnet",
+   "status": "blocked",
+   "errors": [
+    {
+     "type": "false_range",
+     "what": "'fell 4-5 bp from 2y through 30y'"
+    },
+    {
+     "type": "wrong_citation",
+     "what": "'a 4-5 bp Treasury rally' cited to the P&L attribution entry, which has no yield changes"
+    }
+   ]
+  },
+  {
+   "run": "phase4_run8_published_with_miss",
+   "verifier": "Phase 4, Sonnet",
+   "status": "published",
+   "errors": [
+    {
+     "type": "false_range",
+     "what": "'2y-30y yields fell 4-5 bp'"
+    },
+    {
+     "type": "false_group_direction",
+     "what": "'Front-end rates were unchanged' (published: the verifier checked 1M only)"
+    }
+   ],
+   "published_errors": [
+    {
+     "type": "false_group_direction",
+     "what": "'Front-end rates were unchanged'"
+    }
+   ]
+  },
+  {
+   "run": "run9_2026-12-11_published",
+   "verifier": "Phase 4, Sonnet",
+   "status": "published",
+   "errors": []
+  },
+  {
+   "run": "run10_2026-12-10_published",
+   "verifier": "Phase 4, Sonnet",
+   "status": "published",
+   "errors": []
+  }
+ ]
+}
