@@ -150,7 +150,7 @@ The watchlist is a screen on reported numbers, not a credit opinion. The z-sprea
 
 Outputs: `reports/<date>/credit.json`, `issuer_map.csv`.
 
-### Agents: the daily brief (built and tested offline; not yet run with a live model)
+### Agents: the daily brief
 
 `python -m fimon.cli brief --date 2026-12-11` has LLM agents write a one-page brief, under one rule: **the LLM never produces a number**. It learns numbers only by calling tools, and it can state a number only by citing the tool output that contains it.
 
@@ -164,10 +164,12 @@ monitor <-> tools  ->  writer  ->  verify  ->  publish
 - **Evidence ledger:** each successful call becomes an entry (`E1`, `E2`, ...) with run id, tool, arguments, output and timestamp, saved as `ledger.jsonl`. The brief cites entries like `[E3]` and ends with an index of them.
 - **Monitor** decides what matters today and calls the tools. **Writer** drafts the brief from the ledger only.
 - **Verifier (interim):** every sentence with a number must cite an entry, and that entry must contain the number at the precision written. The Phase 4 verifier adds direction, entity and support checks.
-- **Guards:** at most 12 tool calls per run; the monitor stops if a tool is called twice with the same arguments; a per-run cost cap ($0.25 by default, using token prices you configure); timeouts on tools and LLM requests; LangGraph recursion limit 25.
-- **Model:** `LLM_MODEL=openai:<model>` or `anthropic:<model>` in `.env`, temperature 0. With no model, key or prices set, the command stops before doing anything.
+- **Guards** limit tool calls to 12, stop repeated calls with identical arguments, set tool and model timeouts, and cap graph recursion at 25. The model budget is checked before each call against the configured prices and defaults to $0.25. A completed call can take the run over budget. A draft that needs revision when the budget is exhausted is saved with its failures.
+- **Model** is set with `LLM_MODEL=bedrock:<model>`, `anthropic:<model>` or `openai:<model>` in `.env`. The default temperature is 0. Claude requests cache the monitor's conversation prefix and the evidence shared across writer revisions.
 
-The tests drive the whole graph with a scripted model: a cited draft is published; a wrong number is caught and revised; a draft that is still wrong after 2 revisions is blocked; a repeated call stops the monitor; the cost cap aborts the run. A dry run of the CLI on the 11 Dec snapshots with a scripted model went through the same path on real tool outputs.
+Claude Opus 4.6 on Bedrock published the December 11 brief in 55.84 seconds with 10 tool calls, one revision and no remaining citation failures. The run log records $0.1881 and 21,332 cached input tokens. Monitor turns 2 and 3 and the writer revision reported cache reads. Turn 2 reused a prefix warmed by the earlier run. The first monitor prompt was below the model's cache minimum.
+
+The offline tests drive the graph with a scripted model and cover publication, revision, repeated tool calls and preservation of a paid draft when the budget stops the next call.
 
 Outputs: `reports/<date>/brief.md` (or `brief_blocked.md`), `ledger.jsonl`, `brief_run.json` (status, tool calls, tokens, cost, latency, guard events, each draft and its failures).
 

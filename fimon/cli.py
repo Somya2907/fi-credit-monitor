@@ -399,8 +399,11 @@ def run_brief(day: date, prev: date | None = None, model=None) -> dict:
     state = load_state(day, prev)
     build_s = time.monotonic() - t0
     ledger = EvidenceLedger()
-    guard = RunGuard(cfg.price_in_per_mtok, cfg.price_out_per_mtok, cost_cap_usd=cfg.cost_cap_usd)
-    res = generate_brief(model, Toolbox(state, ledger, guard), guard, state.as_of, state.prev)
+    guard = RunGuard(cfg.price_in_per_mtok, cfg.price_out_per_mtok, cost_cap_usd=cfg.cost_cap_usd,
+                     cache_read_multiplier=cfg.cache_read_multiplier,
+                     cache_write_multiplier=cfg.cache_write_multiplier)
+    res = generate_brief(model, Toolbox(state, ledger, guard), guard, state.as_of, state.prev,
+                         prompt_caching=cfg.prompt_caching)
 
     out = REPORTS / day.isoformat()
     out.mkdir(parents=True, exist_ok=True)
@@ -415,7 +418,8 @@ def run_brief(day: date, prev: date | None = None, model=None) -> dict:
         (out / name).write_text(render_brief(state, ledger, res))
     g = res["guard"]
     print(f"  status: {res['status']} | {g['n_tool_calls']} tool calls, {res['n_evidence']} evidence entries | "
-          f"{g['tokens_in']:,} in / {g['tokens_out']:,} out tokens, ${g['cost_usd']:.4f} | "
+          f"{g['tokens_in']:,} in ({g['cache_read']:,} cached reads) / "
+          f"{g['tokens_out']:,} out tokens, ${g['cost_usd']:.4f} | "
           f"{res['latency_s']:.0f}s | revisions {res['revisions']}")
     for e in g["events"]:
         print(f"  ! {e}")
@@ -432,7 +436,9 @@ def render_brief(state, ledger, res) -> str:
             f"Every number cites an evidence entry [E#]: a tool output recorded in `ledger.jsonl` "
             f"(run {ledger.run_id}).*", ""]
     if res["status"] != "published":
-        head += [f"> **Not published ({res['status']}).** Failed checks are listed at the end.", ""]
+        reason = res.get("stop_reason")
+        head += [f"> **Not published ({res['status']}).**"
+                 + (f" Stopped by {reason}." if reason else ""), ""]
     ev = ["", "---", "", "## Evidence", ""]
     ev += [f"- **{e['id']}** `{e['tool']}({', '.join(f'{k}={v!r}' for k, v in e['args'].items())})`"
            for e in ledger.entries]

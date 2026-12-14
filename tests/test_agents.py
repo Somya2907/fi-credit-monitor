@@ -5,11 +5,11 @@ import time
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from fimon.agents.citecheck import check_citations
-from fimon.agents.graph import generate_brief
+from fimon.agents.graph import _cache_last_block, generate_brief
 from fimon.agents.ledger import CostCapExceeded, EvidenceLedger, GuardStop, RunGuard
 from fimon.agents.state import build_state
 from fimon.agents.tools import TOOLS, Toolbox, tool_schemas
@@ -147,9 +147,26 @@ def test_cost_cap():
     g.add_usage(AIMessage("x", usage_metadata={"input_tokens": 10_000, "output_tokens": 1_000,
                                                "total_tokens": 11_000}))
     assert g.cost_usd == pytest.approx(0.13)
+    g.before_llm()
+    g.add_usage(AIMessage("x", usage_metadata={"input_tokens": 10_000, "output_tokens": 1_000,
+                                               "total_tokens": 11_000}))
+    assert g.cost_usd == pytest.approx(0.26)
     with pytest.raises(CostCapExceeded):
-        g.add_usage(AIMessage("x", usage_metadata={"input_tokens": 10_000, "output_tokens": 1_000,
-                                                   "total_tokens": 11_000}))
+        g.before_llm()
+
+
+@pytest.mark.parametrize("writes", [{"cache_creation": 2_000},
+                                    {"cache_creation": 0, "ephemeral_5m_input_tokens": 2_000}])
+def test_cached_tokens_are_priced_as_part_of_total_input(writes):
+    g = RunGuard(5.0, 25.0, cache_read_multiplier=0.1, cache_write_multiplier=1.25)
+    usage = {"input_tokens": 10_000, "output_tokens": 1_000, "total_tokens": 11_000,
+             "input_token_details": {"cache_read": 7_000, **writes}}
+    g.add_usage(AIMessage("x", usage_metadata=usage), "monitor")
+    assert g.cost_usd == pytest.approx(0.046)
+    report = g.report()
+    assert report["tokens_in"] == 10_000
+    assert report["llm_calls"] == [{"stage": "monitor", "tokens_in": 10_000, "tokens_out": 1_000,
+                                    "cache_read": 7_000, "cache_creation": 2_000}]
 
 
 def test_tool_timeout(state):
@@ -185,10 +202,17 @@ def test_citation_check_catches_each_failure_type():
     assert probs("# Heading 2026 with 3 numbers\n") == []
 
 
+def test_sec_form_name_is_not_a_numeric_claim():
+    led = ledger_with({"not_available": ["no full-year 10-K"]})
+    assert check_citations("No full-year 10-K is available [E1].", led) == []
+    assert check_citations("No 10-K is available for 10 issuers [E1].", led)[0]["number"] == "10"
+
+
 # --------------------------------------------------------------------------- graph
 class ScriptedChatModel(BaseChatModel):
     """Returns the given messages in order; bind_tools is a no-op."""
     responses: list
+    requests: list = []
     i: int = 0
 
     @property
@@ -199,6 +223,7 @@ class ScriptedChatModel(BaseChatModel):
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kw):
+        self.requests.append(messages)
         msg = self.responses[self.i]
         self.i += 1
         return ChatResult(generations=[ChatGeneration(message=msg)])
@@ -224,11 +249,11 @@ def draft_for(state, wrong=False):
     return f"**Summary**\n- Total P&L was ${x:.3f}mm [E1].\n- The 10y fell 4bp [E2]."
 
 
-def run(state, responses, **guard_kw):
+def run(state, responses, *, prompt_caching=False, **guard_kw):
     model = ScriptedChatModel(responses=responses)
     g = RunGuard(1.0, 5.0, **guard_kw)
     tb = Toolbox(state, EvidenceLedger(), g)
-    return generate_brief(model, tb, g, D1, D0), tb, model
+    return generate_brief(model, tb, g, D1, D0, prompt_caching=prompt_caching), tb, model
 
 
 def test_graph_publishes_a_cited_brief(state):
@@ -270,6 +295,35 @@ def test_graph_aborts_on_cost_cap(state):
     assert res["status"].startswith("aborted: cost cap") and res["draft"] is None
 
 
+@pytest.mark.parametrize("wrong,expected", [(False, "published"), (True, "blocked")])
+def test_graph_keeps_paid_writer_draft_when_cost_crosses_cap(state, wrong, expected):
+    draft = draft_for(state, wrong=wrong)
+    res, _, model = run(state, monitor_turns() + [AIMessage(draft, usage_metadata=U)], cost_cap_usd=0.005)
+    assert res["status"] == expected and res["draft"] == draft
+    assert res["history"] == [{"draft": draft, "failures": res["failures"]}]
+    assert bool(res["failures"]) == wrong
+    assert res["revisions"] == 0 and model.i == 3
+    assert res["guard"]["cost_usd"] == pytest.approx(0.006)
+    if wrong:
+        assert res["stop_reason"].startswith("cost cap reached")
+
+
+def test_graph_marks_the_monitor_tail_and_reuses_writer_evidence(state):
+    res, _, model = run(state, monitor_turns() + [
+        AIMessage(draft_for(state, wrong=True), usage_metadata=U),
+        AIMessage(draft_for(state), usage_metadata=U),
+    ], prompt_caching=True)
+    assert res["status"] == "published"
+    first, second, writer, revision = model.requests
+    assert first[-1].content[-1]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(second[1].content, str)  # original conversation is untouched
+    assert isinstance(second[-1], ToolMessage)
+    assert second[-1].content[-1]["cache_control"] == {"type": "ephemeral"}
+    assert writer[1].content == revision[1].content
+    assert writer[1].content[-1]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(revision[-1].content, str)
+
+
 # --------------------------------------------------------------------------- config + rendering
 def test_config_requires_model_and_prices(monkeypatch):
     from fimon.agents.llm import ConfigError, LLMConfig
@@ -294,3 +348,40 @@ def test_rendered_brief_has_evidence_index_and_blocked_banner(state):
     md = render_brief(state, tb.ledger, res)
     assert md.startswith(f"# Daily portfolio brief: {D1}") and "Not published (blocked)" in md
     assert "- **E1** `get_pnl_attribution()`" in md and "Failed checks:" in md
+
+
+def test_bedrock_model_uses_the_anthropic_bedrock_client(monkeypatch):
+    from anthropic import AnthropicBedrock
+    from fimon.agents.llm import ConfigError, LLMConfig, make_chat_model
+    cfg = LLMConfig("bedrock:global.anthropic.claude-opus-4-6-v1", 5.0, 25.0, timeout_s=30)
+    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+    monkeypatch.delenv("BEDROCK_API_KEY", raising=False)
+    with pytest.raises(ConfigError, match="AWS_BEARER_TOKEN_BEDROCK"):
+        make_chat_model(cfg)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-token")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    m = make_chat_model(cfg)
+    assert m.model == "global.anthropic.claude-opus-4-6-v1" and m.temperature == 0
+    assert isinstance(m.client, AnthropicBedrock) and m.client.timeout == 30
+    response = AIMessage("", tool_calls=[call("get_hedge", {}, "a")])
+    result = _cache_last_block(ToolMessage(content="hedge evidence", tool_call_id="a"))
+    payload = m._get_request_payload([response, result])
+    assert "cache_control" not in payload
+    block = payload["messages"][-1]["content"][-1]
+    assert block["type"] == "tool_result" and block["cache_control"] == {"type": "ephemeral"}
+
+
+def test_claude_cache_multipliers_can_be_configured(monkeypatch):
+    from fimon.agents.llm import LLMConfig
+    monkeypatch.setenv("LLM_MODEL", "bedrock:some-model")
+    monkeypatch.setenv("LLM_PRICE_IN_PER_MTOK", "5")
+    monkeypatch.setenv("LLM_PRICE_OUT_PER_MTOK", "25")
+    monkeypatch.delenv("LLM_CACHE_READ_MULTIPLIER", raising=False)
+    monkeypatch.delenv("LLM_CACHE_WRITE_MULTIPLIER", raising=False)
+    defaults = LLMConfig.from_env()
+    assert defaults.prompt_caching
+    assert (defaults.cache_read_multiplier, defaults.cache_write_multiplier) == (0.1, 1.25)
+    monkeypatch.setenv("LLM_CACHE_READ_MULTIPLIER", "0.2")
+    monkeypatch.setenv("LLM_CACHE_WRITE_MULTIPLIER", "1.5")
+    cfg = LLMConfig.from_env()
+    assert (cfg.cache_read_multiplier, cfg.cache_write_multiplier) == (0.2, 1.5)

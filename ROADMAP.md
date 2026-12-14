@@ -9,7 +9,7 @@
 - [x] Full-universe run (3,442 bonds), T+0 settlement fix, stale-price and long-first-coupon rules, LQD fund-level check, backfilled second snapshot; 20 tests
 - [x] Day-over-day P&L attribution (roll / curve / Treasury basis / spread / residual), spread movers, curve change, relative value vs sector and issuer curve, `changes` CLI; curve day-count fix; 41 tests
 - [x] Credit fundamentals: LQD issuer → SEC CIK mapping (hand-checked top 40), 10-K XBRL leverage/coverage with provenance on every number, watchlist flags, `credit` CLI; 58 tests
-- [x] Agent layer: 9 tools with an evidence ledger, LangGraph monitor → writer → interim citation verifier (2 revisions, then blocked), guards (12 calls, repeat stop, cost cap, timeouts, recursion limit), `brief` CLI; 77 tests (scripted model; live-model run pending an API key)
+- [x] Agent layer with tool calls, an evidence ledger, a LangGraph monitor and writer, citation verification and a `brief` CLI. The December 11 brief published on Bedrock with cache reads in the monitor and revision.
 
 ## Day 2: what changed, why, and can we trust the AI's explanation?
 

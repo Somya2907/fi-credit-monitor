@@ -7,8 +7,8 @@ extraction, direction, entity and support checks). It only checks numbers:
   - the number must equal a value in a cited entry at the precision written
     (6.45 matches 6.4512; 1.09 matches 1.088). A sign stated in words ("fell 4bp")
     matches -4.
-Ignored: ISO dates, day-month-year dates, tenor labels (10y, 3m, 2s10s), citation ids,
-and headings.
+Ignored: ISO dates, day-month-year dates, tenor labels (10y, 3m, 2s10s), SEC form names,
+citation ids, and headings.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ _DMY = re.compile(r"\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|D
                   r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b")
 _SLOPE = re.compile(r"\b\d{1,2}s\d{1,2}s\b")
 _TENOR = re.compile(r"(?<![\w.])\d{1,2}(?:y|yr|m|M|Y)\b")
+_SEC_FORM = re.compile(r"\b(?:8-K|10-[KQ]|20-F|40-F|6-K)\b", re.IGNORECASE)
 _NUM = re.compile(r"(?<![\w.])[-+−]?\$?\d[\d,]*(?:\.\d+)?")
 _SENT = re.compile(r"(?<=[.!?])\s+(?=\S)")
 
@@ -64,7 +65,7 @@ def check_citations(draft: str, ledger: EvidenceLedger) -> list[dict]:
     for u in units(draft):
         ids = [i.strip() for g in _CITE.findall(u) for i in re.split(r"[,;]", g)]
         body = _CITE.sub(" ", u)
-        for pat in (_ISO_DATE, _DMY, _SLOPE, _TENOR):
+        for pat in (_ISO_DATE, _DMY, _SLOPE, _TENOR, _SEC_FORM):
             body = pat.sub(" ", body)
         nums = _NUM.findall(body)
         if not nums:

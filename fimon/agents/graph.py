@@ -22,7 +22,7 @@ from langgraph.graph.message import add_messages
 
 from . import prompts
 from .citecheck import check_citations
-from .ledger import CostCapExceeded, EvidenceLedger, GuardStop, RunGuard
+from .ledger import CostCapExceeded, GuardStop, RunGuard
 from .tools import Toolbox, tool_schemas
 
 RECURSION_LIMIT = 25
@@ -42,6 +42,7 @@ class BriefState(TypedDict, total=False):
     revisions: int
     history: list[dict]                       # every draft and its failures
     status: str
+    stop_reason: str
 
 
 def _text(msg) -> str:
@@ -49,16 +50,41 @@ def _text(msg) -> str:
     return str(t) if isinstance(t, str) else str(msg.content)
 
 
-def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date):
+def _cache_last_block(message):
+    """Copy a message and attach a Claude breakpoint to its final content block."""
+    blocks = message.content if isinstance(message.content, list) else [message.content]
+    last = blocks[-1]
+    if isinstance(last, str):
+        last = {"type": "text", "text": last}
+    return message.model_copy(update={"content": [
+        *blocks[:-1], {**last, "cache_control": {"type": "ephemeral"}},
+    ]})
+
+
+def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date, *,
+                prompt_caching: bool = False):
     monitor_llm = model.bind_tools(tool_schemas())
     ledger = toolbox.ledger
 
+    def invoke(llm, messages, stage):
+        guard.before_llm()
+        response = llm.invoke(messages)
+        guard.add_usage(response, stage)
+        return response
+
     def monitor(state: BriefState):
-        resp = monitor_llm.invoke(state["messages"])
-        guard.add_usage(resp)
+        messages = state["messages"]
+        if prompt_caching:
+            messages = [*messages[:-1], _cache_last_block(messages[-1])]
+        try:
+            resp = invoke(monitor_llm, messages, "monitor")
+        except CostCapExceeded as e:
+            return {"stop_reason": str(e)}
         return {"messages": [resp], "monitor_turns": state.get("monitor_turns", 0) + 1}
 
     def after_monitor(state: BriefState):
+        if state.get("stop_reason"):
+            return "stop"
         last = state["messages"][-1]
         if getattr(last, "tool_calls", None) and state["monitor_turns"] < MAX_MONITOR_TURNS:
             return "tools"
@@ -88,12 +114,16 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
                       if isinstance(m, AIMessage) and not m.tool_calls and _text(m).strip()), "(none)")
         task = prompts.WRITER_TASK.format(as_of=as_of, prev=prev, notes=notes, evidence=ledger.for_prompt())
         msgs = [SystemMessage(prompts.WRITER_SYSTEM), HumanMessage(task)]
+        if prompt_caching:
+            msgs[-1] = _cache_last_block(msgs[-1])
         revising = bool(state.get("failures"))
         if revising:
             msgs.append(HumanMessage(prompts.REVISION_TASK.format(
                 failures=json.dumps(state["failures"], indent=1), draft=state["draft"])))
-        resp = model.invoke(msgs)
-        guard.add_usage(resp)
+        try:
+            resp = invoke(model, msgs, "revision" if revising else "writer")
+        except CostCapExceeded as e:
+            return {"stop_reason": str(e)}
         return {"draft": _text(resp).strip(), "notes": notes,
                 "revisions": state.get("revisions", 0) + (1 if revising else 0)}
 
@@ -107,6 +137,9 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
             return "publish"
         return "writer" if state.get("revisions", 0) < MAX_REVISIONS else "blocked"
 
+    def stop(state: BriefState):
+        return {"status": "blocked" if "draft" in state else f"aborted: {state['stop_reason']}"}
+
     g = StateGraph(BriefState)
     g.add_node("monitor", monitor)
     g.add_node("tools", tools)
@@ -114,20 +147,24 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
     g.add_node("verify", verify)
     g.add_node("publish", lambda s: {"status": "published"})
     g.add_node("blocked", lambda s: {"status": "blocked"})
+    g.add_node("stop", stop)
     g.add_edge(START, "monitor")
-    g.add_conditional_edges("monitor", after_monitor, ["tools", "writer"])
+    g.add_conditional_edges("monitor", after_monitor, ["tools", "writer", "stop"])
     g.add_conditional_edges("tools", after_tools, ["monitor", "writer"])
-    g.add_edge("writer", "verify")
+    g.add_conditional_edges("writer", lambda s: "stop" if s.get("stop_reason") else "verify",
+                            ["verify", "stop"])
     g.add_conditional_edges("verify", after_verify, ["publish", "writer", "blocked"])
     g.add_edge("publish", END)
     g.add_edge("blocked", END)
+    g.add_edge("stop", END)
     return g.compile()
 
 
-def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date) -> dict:
+def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date, *,
+                   prompt_caching: bool = False) -> dict:
     """Run the graph. Never raises for guard or recursion stops: the result's status says
     what happened (published, blocked, aborted: ...)."""
-    graph = build_graph(model, toolbox, guard, as_of, prev)
+    graph = build_graph(model, toolbox, guard, as_of, prev, prompt_caching=prompt_caching)
     init = {"messages": [SystemMessage(prompts.MONITOR_SYSTEM),
                          HumanMessage(prompts.MONITOR_TASK.format(as_of=as_of, prev=prev))]}
     t0 = time.monotonic()
@@ -135,14 +172,13 @@ def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: 
     try:
         final = graph.invoke(init, config={"recursion_limit": RECURSION_LIMIT})
         status = final.get("status")
-    except CostCapExceeded as e:
-        status = f"aborted: {e}"
     except GraphRecursionError:
         status = f"aborted: recursion limit ({RECURSION_LIMIT}) reached"
         guard.events.append(status)
     finally:
         toolbox.close()
-    return {"status": status, "draft": final.get("draft"), "failures": final.get("failures", []),
+    return {"status": status, "stop_reason": final.get("stop_reason"), "draft": final.get("draft"),
+            "failures": final.get("failures", []),
             "revisions": final.get("revisions", 0), "history": final.get("history", []),
             "monitor_notes": final.get("notes"), "monitor_turns": final.get("monitor_turns"),
             "latency_s": round(time.monotonic() - t0, 2), "tool_errors": toolbox.errors,

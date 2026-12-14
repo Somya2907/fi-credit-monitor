@@ -51,8 +51,8 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
   - **Writer:** drafts the brief (~1 page). It may only state numbers present in the ledger, and it cites a ledger entry id per number, e.g. `[E12]`.
   - Model set via `.env` (`LLM_MODEL`). Temperature 0.
 - [x] **3.3 Guards:** `recursion_limit=25`, a maximum of 12 tool calls per run, a stop if the same tool is called with the same args twice, a per-run cost cap (e.g. $0.25), and timeouts on tools and LLM calls.
-- [ ] Accept: `python -m fimon.cli brief --date D1` produces `reports/<D1>/brief.md` with ledger citations, and works end to end on real snapshots.
-  - *Status: the CLI path ran end to end on the 11 Dec snapshots with a scripted model. Waiting on a live run (needs `LLM_MODEL`, prices and an API key in `.env`).*
+- [x] Accept: `python -m fimon.cli brief --date D1` produces `reports/<D1>/brief.md` with ledger citations, and works end to end on real snapshots.
+  - Claude Opus 4.6 on Bedrock published the December 11 brief with all citations resolved against the ledger. Run `ad1bc40e6abe` cost $0.1881. Monitor turns 2 and 3 and the writer revision reported cache reads.
 
 ---
 

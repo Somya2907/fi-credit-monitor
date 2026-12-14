@@ -1,14 +1,22 @@
 """Chat model and run configuration from the environment (.env).
 
-LLM_MODEL                 provider:model, e.g. "openai:<model>" or "anthropic:<model>"
+LLM_MODEL                 provider:model: "bedrock:global.anthropic.claude-opus-4-6-v1",
+                          "anthropic:<model>" or "openai:<model>"
 LLM_PRICE_IN_PER_MTOK     USD per million input tokens for that model   (required: cost cap)
 LLM_PRICE_OUT_PER_MTOK    USD per million output tokens                 (required: cost cap)
+LLM_CACHE_READ_MULTIPLIER  price of cached reads relative to ordinary input (Claude default 0.10)
+LLM_CACHE_WRITE_MULTIPLIER price of 5-minute writes relative to ordinary input (Claude default 1.25)
 LLM_TIMEOUT_S             per-request timeout (default 60)
 LLM_TEMPERATURE           default 0; "none" for models that reject a temperature
 LLM_COST_CAP_USD          per-run cap (default 0.25)
+
+Bedrock: AWS_BEARER_TOKEN_BEDROCK or BEDROCK_API_KEY (a Bedrock API key) and AWS_REGION. Claude models
+numbered 4.6 or lower reject API version 2026-10-21 on Bedrock, which anthropic>=2
+sends, so requirements.txt pins anthropic<2 (it sends bedrock-2023-05-31).
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -27,6 +35,12 @@ class LLMConfig:
     timeout_s: float = 60.0
     temperature: float | None = 0.0
     cost_cap_usd: float = COST_CAP_USD
+    cache_read_multiplier: float = 1.0
+    cache_write_multiplier: float = 1.0
+
+    @property
+    def prompt_caching(self) -> bool:
+        return self.model.partition(":")[0] in {"anthropic", "bedrock"}
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
@@ -34,15 +48,30 @@ class LLMConfig:
         env = os.environ
         model = env.get("LLM_MODEL", "").strip()
         if ":" not in model:
-            raise ConfigError("Set LLM_MODEL in .env as provider:model, e.g. openai:<model> or anthropic:<model>")
+            raise ConfigError("Set LLM_MODEL in .env as provider:model, e.g. "
+                              "bedrock:global.anthropic.claude-opus-4-6-v1")
         try:
             pin, pout = float(env["LLM_PRICE_IN_PER_MTOK"]), float(env["LLM_PRICE_OUT_PER_MTOK"])
         except (KeyError, ValueError):
             raise ConfigError("Set LLM_PRICE_IN_PER_MTOK and LLM_PRICE_OUT_PER_MTOK in .env (USD per million "
                               "tokens, from the provider's price list): the per-run cost cap needs them")
         t = env.get("LLM_TEMPERATURE", "0").strip().lower()
+        claude = model.partition(":")[0] in {"anthropic", "bedrock"}
+        read = _multiplier("LLM_CACHE_READ_MULTIPLIER", 0.1 if claude else 1.0)
+        write = _multiplier("LLM_CACHE_WRITE_MULTIPLIER", 1.25 if claude else 1.0)
         return cls(model, pin, pout, float(env.get("LLM_TIMEOUT_S", 60)),
-                   None if t == "none" else float(t), float(env.get("LLM_COST_CAP_USD", COST_CAP_USD)))
+                   None if t == "none" else float(t), float(env.get("LLM_COST_CAP_USD", COST_CAP_USD)),
+                   read, write)
+
+
+def _multiplier(var: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(var, default))
+        if math.isfinite(value) and value >= 0:
+            return value
+    except ValueError:
+        pass
+    raise ConfigError(f"{var} must be a finite nonnegative number")
 
 
 def make_chat_model(cfg: LLMConfig):
@@ -58,7 +87,21 @@ def make_chat_model(cfg: LLMConfig):
         _need("ANTHROPIC_API_KEY")
         from langchain_anthropic import ChatAnthropic
         return ChatAnthropic(max_tokens=4096, **kw)
-    raise ConfigError(f"Unsupported LLM provider {provider!r}: use openai or anthropic")
+    if provider == "bedrock":
+        # Official Anthropic Bedrock client (bedrock-runtime), driven by ChatAnthropic.
+        # The client reads the Bedrock API key from AWS_BEARER_TOKEN_BEDROCK; timeout and
+        # retries are configured on the client because ChatAnthropic ignores its own then.
+        token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or os.environ.get("BEDROCK_API_KEY")
+        if not token:
+            raise ConfigError("Set AWS_BEARER_TOKEN_BEDROCK (or BEDROCK_API_KEY) in .env: a Bedrock API key")
+        _need("AWS_REGION")
+        from anthropic import AnthropicBedrock
+        from langchain_anthropic import ChatAnthropic
+        client = AnthropicBedrock(api_key=token, aws_region=os.environ["AWS_REGION"],
+                                  timeout=cfg.timeout_s, max_retries=2)
+        extra = {"temperature": cfg.temperature} if cfg.temperature is not None else {}
+        return ChatAnthropic(model=name, client=client, max_tokens=4096, **extra)
+    raise ConfigError(f"Unsupported LLM provider {provider!r}: use bedrock, anthropic or openai")
 
 
 def _need(var: str):
