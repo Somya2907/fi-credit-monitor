@@ -28,14 +28,22 @@ specific dot-separated output field shown in its cited entry, or "" if none), en
 (the exact issuer, ticker, sector or tenor stated in the claim, or null), direction
 ("up", "down", "flat" or null). A direction refers to the sign of a change. Use null
 for levels, even in phrases such as "rose to". A count is separate from a price or spread.
-Gains and widening are up. Losses and tightening are down. Omit null fields.
+Gains and widening are up. Losses and tightening are down. A rate or Treasury rally is down
+(yields fall); a sell-off is up. A move in a spread, yield or basis ("widened", "cheapened",
+"tightened 13.2 bp") takes that quantity's bp change field, never a level or a P&L field:
+a widening loses money, so its P&L field has the opposite sign. Omit null fields. For the two endpoints of a range such
+as "4–5 bp", also give scope: every field of the cited entries the range describes (for
+"from 2y through 30y", each tenor field from 2y to 30y; for "across maturities", every
+maturity field), the same list on both endpoints.
 * directional: objects with sentence (its ID), field, entity, direction. Include changes
 stated without a numeric magnitude or changes described by "rose to" and similar phrases.
 Select a change field rather than a level field. Omit directions already captured by a
 numeric anchor. For a range with two quoted endpoints, identify each endpoint's field.
 * causal: sentence IDs that state a cause, attribution, driver or analytical explanation.
-* unparsed: sentence IDs asserting a numeric quantity not covered by the supplied anchors,
-including quantities spelled out in words. Exclude dates, tenor labels, names and form titles.
+* unparsed: objects with sentence (its ID) and quantity (the exact words of a numeric
+quantity in that sentence not covered by the supplied anchors, including numbers written
+in words such as "seven" or "all three"). Exclude dates, tenor labels, names, form titles,
+and directions or signs such as "unchanged", "flat" or "negative".
 Copy entity names from the brief, never from the evidence. Report the actual direction
 asserted in the brief. Never correct the brief or invent claim values or citations."""
 
@@ -44,7 +52,8 @@ Use only the evidence supplied for that explanation. An attribution component ca
 a claim about portfolio P&L; a spread move alone cannot establish a news or issuer-level
 cause. Mark unsupported any explanation that requires new facts, inference about news or
 calculations not supplied by the engine. Return only JSON with key judgments, an array of
-objects with id, supported (boolean) and reason (a short evidence-based sentence)."""
+objects with id, reason (a short evidence-based sentence, written before the verdict) and
+supported (boolean, consistent with the reason)."""
 
 
 @dataclass(frozen=True)
@@ -124,7 +133,29 @@ def _values(output: dict) -> list[EvidenceValue]:
 
 
 _TENOR_WORDS = {"cmt", "par", "treasury", "treasuries", "ust", "yield", "yields", "rate", "rates",
-                "note", "notes", "bond", "bonds", "tenor", "point", "the"}
+                "note", "notes", "bond", "bonds", "tenor", "point", "the", "bucket", "buckets",
+                "key", "key-rate", "krd", "maturity"}
+_TENOR_KEY = re.compile(r"\d+(?:\.\d+)?[ym]")
+_SLOPE = re.compile(r"\d+s\d+s")
+
+
+_MOVES = {"spread", "basi", "yield"}         # singular forms: _singular("basis") is "basi"
+
+
+def _singular(word: str) -> str:
+    return word[:-3] + "y" if word.endswith("ies") else word[:-1] if word.endswith("s") and len(word) > 3 else word
+
+
+def _entity_matches(entity: str, label: str) -> bool:
+    """Same key, or every word of the label appears in the claim's entity ("corporate
+    spreads" names the "corporate" asset type; "Treasuries" names "treasury")."""
+    label = _entity_key(label)
+    if entity == label:
+        return True
+    if _TENOR_KEY.fullmatch(entity) or _TENOR_KEY.fullmatch(label):
+        return False
+    words = {_singular(w) for w in entity.split()}
+    return bool(label) and all(_singular(w) in words for w in label.split())
 
 
 def _entity_key(text: str) -> str:
@@ -168,22 +199,111 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
             return Finding(claim, "unsupported", "Causal claim requires an entailment judgment")
         supported, reason = entailment
         return Finding(claim, "verified" if supported else "unsupported", reason)
-    candidates = [item for eid in claim.cited_evidence for item in evidence[eid]]
+    cited = [item for eid in claim.cited_evidence for item in evidence[eid]]
     # The extracted field is a hint. If it names no field of the cited entries (empty, or a
     # field from another entry's layout), check the claim against every value of the cited
     # entries instead: unit, entity, direction and value must still match.
-    if claim.field:
-        named = [item for item in candidates if item.field.casefold() == claim.field.casefold()]
-        candidates = named or candidates
+    named = [item for item in cited if claim.field and item.field.casefold() == claim.field.casefold()]
+    if claim.kind == "direction" and not any(_SIGNED_FIELD.search(item.field) for item in named):
+        named = []              # a direction is checked against change fields, never a level
+    if claim.kind == "direction" and named and all(item.unit.startswith("usd") for item in named):
+        # "Spreads widened" paired with spread P&L (negative when spreads widen): check the
+        # move on that quantity's own bp change fields; every one must agree.
+        words = {_singular(w) for w in _entity_key(f"{claim.entity or ''} {claim.text}").split()} & _MOVES
+        own = [item for item in cited if item.unit == "bp" and _SIGNED_FIELD.search(item.field)
+               and words & {_singular(w) for w in re.split(r"[._]", item.field.casefold())}]
+        if own:
+            agree = all(_direction(item.value) == claim.direction for item in own)
+            return Finding(claim, "verified" if agree else "mismatch",
+                           f"All {len(own)} bp change fields of the quantity agree" if agree
+                           else "The claimed direction disagrees with the signed evidence")
+    if not named:
+        return _check(claim, cited, cited, hinted=False)
+    finding = _check(claim, named, cited, hinted=True)
+    if finding.reason.startswith("The cited record does not match"):
+        # The hint chose the wrong list for this entity (an issuer under "widest" that is
+        # in "tightest"): look for the entity's own record among all cited values.
+        retry = _check(claim, cited, cited, hinted=False)
+        if retry.status == "verified":
+            return retry
+    return finding
+
+
+def verify_range(low: Claim, high: Claim, scope: list[str],
+                 evidence: dict[str, list[EvidenceValue]]) -> list[Finding] | None:
+    """A range ("fell 4–5 bp from 2y through 30y") holds only if every value in its scope lies
+    inside it and its endpoints are the smallest and largest of them. None when the scope
+    names fewer than two cited values: the endpoints are then checked one by one."""
+    if not low.cited_evidence or any(eid not in evidence for eid in low.cited_evidence):
+        return None
+    fields = {f.casefold() for f in (scope or (low.field or "", high.field or "")) if f}
+    values = [item for eid in low.cited_evidence for item in evidence[eid]
+              if item.field.casefold() in fields and (not low.unit or item.unit == low.unit)]
+    if len(values) < 2:
+        return None
+    numbers = [(c.number or "").replace(",", "").lstrip("$") for c in (low, high)]
+    lo, hi = low.value, high.value
+    direction = low.direction or high.direction
+    observed = [item.value for item in values]
+    if not any(n.startswith(("-", "−", "+")) for n in numbers):
+        if direction == "down":
+            lo, hi = -hi, -lo
+        elif direction is None:
+            observed = [abs(v) for v in observed]       # "moved 4–5 bp": magnitudes only
+    lo, hi = sorted((lo, hi))
+    decimals = max(len(m[1]) if (m := re.search(r"\.(\d+)", n)) else 0 for n in numbers)
+    unit_tol = {"bp": 0.5, "y": 0.01, "count": 0}.get(values[0].unit, max(abs(lo), abs(hi)) * 0.01)
+    tol = max(unit_tol, 0.5 * 10 ** -decimals) + 1e-9
+    label = f"range over {len(values)} fields"
+    outside = [(item, v) for item, v in zip(values, observed) if not lo - tol <= v <= hi + tol]
+    if outside:
+        item, v = outside[0]
+        status, reason = "mismatch", f"{item.field} = {item.value} is outside the claimed range"
+    elif abs(min(observed) - lo) > tol or abs(max(observed) - hi) > tol:
+        status, reason = "mismatch", ("The range endpoints are not the smallest and largest values in its scope "
+                                      f"({min(observed)} to {max(observed)})")
+    else:
+        status, reason = "verified", f"All {len(values)} values in the range's scope lie within it"
+    return [Finding(replace(c, field=label), status, reason) for c in (low, high)]
+
+
+def _identities(item: EvidenceValue) -> list[str]:
+    """Labels that name a record (issuer, ticker, sector, asset type); tenor aliases are not."""
+    return [label for label in item.entities if not _TENOR_KEY.fullmatch(_entity_key(label))]
+
+
+def _same_name(entity: str, label: str) -> bool:
+    norm = lambda text: " ".join(_singular(word) for word in _entity_key(text).split())
+    return norm(entity) == norm(label)
+
+
+def _check(claim: Claim, candidates: list[EvidenceValue], cited: list[EvidenceValue], *, hinted: bool) -> Finding:
     if claim.unit:
         candidates = [item for item in candidates if item.unit == claim.unit]
     if not candidates:
         return Finding(claim, "mismatch", "The cited output has no matching field and unit")
     if claim.entity:
         entity = _entity_key(claim.entity)
-        candidates = [item for item in candidates if any(_entity_key(label) == entity for label in item.entities)]
-        if not candidates:
+        if all(word in _TENOR_WORDS for word in entity.split()):
+            matched = candidates    # "CMT", "Treasury yields": the curve itself, not a record
+        elif _TENOR_KEY.fullmatch(entity):
+            matched = [item for item in candidates if any(_entity_key(label) == entity for label in item.entities)]
+        elif hinted and not any(_identities(item) for item in candidates):
+            matched = candidates    # a descriptive subject ("the portfolio") of an aggregate field
+        else:
+            matched = [item for item in candidates
+                       if any(_entity_matches(entity, label) for label in _identities(item))]
+            if not matched and not any(_same_name(entity, label) for item in cited for label in _identities(item)):
+                # Not a record of the cited entries: a descriptive subject, checked against
+                # values that belong to no record. A named record must match its own values.
+                matched = [item for item in candidates if not _identities(item)]
+        if not matched:
             return Finding(claim, "mismatch", f"The cited record does not match {claim.entity}")
+        candidates = matched
+    if claim.direction and claim.kind != "direction" and not any(_SIGNED_FIELD.search(i.field) for i in candidates):
+        # A direction attached to a level ("4.48x, down from 4.94x") is not checkable on
+        # the level itself; both levels are still checked as values.
+        claim = replace(claim, direction=None)
     if claim.direction:
         candidates = [item for item in candidates
                       if _SIGNED_FIELD.search(item.field) and _direction(item.value) == claim.direction]
@@ -194,13 +314,34 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
     return Finding(claim, "verified", "The cited field supports the claim")
 
 
+def _brief_error(error: Exception) -> str:
+    """First line of a validation error, so a blocked run says what the model got wrong."""
+    lines = [line.strip() for line in str(error).splitlines() if line.strip() and "errors.pydantic.dev" not in line]
+    return " ".join(lines[:3])[:200]
+
+
 def _request(invoke, stage: str, instructions: str, payload, schema):
     response = invoke(stage, [SystemMessage(instructions),
                               HumanMessage(json.dumps(payload, separators=(",", ":")))])
     text = str(response.text).strip()
     if text.startswith("```"):
         text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    if not text.startswith("{") and "{" in text:
+        text = text[text.index("{"):text.rindex("}") + 1]     # prose around the JSON object
     return schema.model_validate_json(text)
+
+
+def _covered(quantity: str, line: str, anchored: set[float]) -> bool:
+    """Drop an 'unparsed' report whose quoted digits are all anchors of that sentence (or a
+    tenor or slope label). A quote not in the sentence, or a quantity in words, stays flagged."""
+    if quantity.casefold() not in line.casefold():
+        return False
+    text = _SLOPE.sub(" ", quantity)
+    text = re.sub(r"(?<![\w.])\d+[\s-]*(?:y|yr|year|m|month)s?\b", " ", text, flags=re.IGNORECASE)
+    numbers = re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", text)     # not DV01, CS01, E7
+    if not numbers:
+        return bool(re.search(r"\d", quantity))     # only tenor or slope labels; words stay flagged
+    return all(any(abs(float(n.replace(",", "")) - abs(v)) < 1e-9 for v in anchored) for n in numbers)
 
 
 def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Finding], str | None]:
@@ -222,24 +363,52 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
         contexts = {c.anchor: c for c in extraction.numeric}
         if sorted(c.anchor for c in extraction.numeric) != list(range(len(anchors))):
             raise ValueError("each numeric anchor must have exactly one interpretation")
-        ids = [c.sentence for c in extraction.directional] + extraction.causal + extraction.unparsed
+        ids = [c.sentence for c in extraction.directional] + extraction.causal
+        ids += [u if isinstance(u, int) else u.sentence for u in extraction.unparsed]
         if any(idx < 0 or idx >= len(lines) for idx in ids):
             raise ValueError("unknown sentence")
     except CostCapExceeded as error:
         return [Finding(Claim(draft), "unsupported", "Cost cap stopped claim extraction")], str(error)
     except ModelCallFailed as error:
         return [Finding(Claim(draft), "unsupported", str(error))], str(error)
-    except ValueError:
-        return [Finding(Claim(draft), "unsupported", "Invalid or incomplete structured claim extraction")], None
+    except ValueError as error:
+        return [Finding(Claim(draft), "unsupported",
+                        f"Invalid or incomplete structured claim extraction ({_brief_error(error)})")], None
 
-    findings = []
-    for idx, (_, claim) in enumerate(anchors):
+    findings, done = [], set()
+    for idx, (line, claim) in enumerate(anchors):
+        if idx in done:
+            continue
         context = contexts[idx]
         claim = replace(claim, field=context.field, entity=context.entity, direction=context.direction)
+        if claim.range_part == "low" and idx + 1 < len(anchors) and anchors[idx + 1][0] == line:
+            other = contexts[idx + 1]
+            high = replace(anchors[idx + 1][1], field=other.field, entity=other.entity,
+                           direction=other.direction or claim.direction)
+            ranged = verify_range(claim, high, [*context.scope, *other.scope], evidence)
+            if ranged:
+                findings.extend(ranged)
+                done.add(idx + 1)
+                continue
         findings.append(verify_claim(claim, evidence))
-    for idx in sorted(set(extraction.unparsed)):
-        claim = Claim(lines[idx], cited_evidence=citations(lines[idx]))
-        findings.append(Finding(claim, "unsupported", "The sentence asserts a quantity without a numeric anchor"))
+    anchored = {}
+    for sentence_id, claim in anchors:
+        anchored.setdefault(sentence_id, set()).add(claim.value)
+    flagged = {}
+    for item in extraction.unparsed:
+        idx, quantity = (item, None) if isinstance(item, int) else (item.sentence, item.quantity)
+        if quantity is not None and quantity.casefold() not in lines[idx].casefold():
+            # Misplaced quote: covered only if every sentence that contains it anchors it.
+            holders = [i for i, line in enumerate(lines) if quantity.casefold() in line.casefold()]
+            if holders and all(_covered(quantity, lines[i], anchored.get(i, set())) for i in holders):
+                continue
+            flagged.setdefault(idx, quantity)
+        elif quantity is None or not _covered(quantity, lines[idx], anchored.get(idx, set())):
+            flagged.setdefault(idx, quantity)
+    for idx, quantity in sorted(flagged.items()):
+        claim = Claim(lines[idx], number=quantity, cited_evidence=citations(lines[idx]))
+        findings.append(Finding(claim, "unsupported", "The sentence asserts a quantity without a numeric anchor"
+                                + (f": {quantity!r}" if quantity else "")))
     for context in extraction.directional:
         line = lines[context.sentence]
         claim = Claim(line, entity=context.entity, direction=context.direction, cited_evidence=citations(line),
@@ -271,8 +440,8 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
     except ModelCallFailed as error:
         findings.extend(Finding(claim, "unsupported", str(error)) for claim in pending.values())
         return findings, str(error)
-    except ValueError:
-        findings.extend(Finding(claim, "unsupported", "Invalid or incomplete causal judgment")
+    except ValueError as error:
+        findings.extend(Finding(claim, "unsupported", f"Invalid or incomplete causal judgment ({_brief_error(error)})")
                         for claim in pending.values())
         return findings, None
     findings.extend(verify_claim(pending[j.id], evidence, (j.supported, j.reason)) for j in judged.judgments)

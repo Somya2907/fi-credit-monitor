@@ -49,6 +49,9 @@ def test_rule_extraction_preserves_units_signs_and_citations():
     assert [(c.value, c.unit) for c in claims] == [(6.45, "y"), (1009.7, "usd_mm"), (4.33, "x"), (-4.5, "bp")]
     assert all(c.cited_evidence == ("E1", "E2") for c in claims)
     assert extract_numbers(second) == []
+    assert extract_numbers("Positions are fixed at day-0 face and priced on day 1 [E1].") == []
+    assert [(c.value, c.unit) for c in extract_numbers("INTEL coverage is –2.03× and leverage 4.91×.")] == [
+        (-2.03, "x"), (4.91, "x")]
     assert extract_numbers("Acme Corp. reported 10-Ks for 10 issuers.")[0].value == 10
     assert len(sentences("Acme Corp. widened 4bp [E1]. The 10-year yield fell 4bp [E2].")) == 2
     assert [(c.value, c.unit) for c in extract_numbers("The 10-year yield fell 4–5bp.")] == [(4, "bp"), (5, "bp")]
@@ -85,6 +88,20 @@ def test_rule_extraction_preserves_units_signs_and_citations():
     (129.54, "usd_bn", "Beta", None, "watchlist.total_debt_usd_bn", "E6", "mismatch", "does not match"),
     (129.54, "usd_bn", "ACM", None, "metrics.total_debt.value_usd_bn", "E1", "mismatch", "field and unit"),
     (1, "bp", None, None, "", "E3", "verified", "supports"),
+    # a descriptive subject of an aggregate field (seen live: "Total portfolio", "Treasury basis")
+    (1.088, "usd_mm", "Total portfolio", None, "portfolio.total_usd_mm", "E4", "verified", "supports"),
+    (1.5, "usd_mm", "Total portfolio", None, "portfolio.total_usd_mm", "E4", "mismatch", "tolerance"),
+    # asset types in plural or with descriptive words; a named record must match its own value
+    (17.58, "usd_mm", "Treasuries", None, "", "E7", "verified", "supports"),
+    (17.58, "usd_mm", "corporates", None, "", "E7", "mismatch", "tolerance"),
+    (-5.16, "usd_mm", "corporate bonds", "down", "", "E7", "verified", "supports"),
+    # an issuer the hint put in the wrong list is found in its own list
+    (4.48, "bp", "OMEGA", "down", "widest.change_bp", "E1", "verified", "supports"),
+    (4.48, "bp", "OMEGA", "up", "widest.change_bp", "E1", "mismatch", "does not match"),
+    # a direction attached to a level is not checked on the level; the level value still is
+    (129.54, "usd_bn", "ACM", "up", "metrics.total_debt.value_usd_bn", "E6", "verified", "supports"),
+    (100.0, "usd_bn", "ACM", "up", "metrics.total_debt.value_usd_bn", "E6", "mismatch", "tolerance"),
+    (4.4, "bp", "10y bucket", "down", "tenor_change_bp.10Y", "E2", "verified", "supports"),
 ])
 def test_claim_check(evidence, value, unit, entity, direction, field, eid, status, reason):
     claim = Claim("Claim text", value, unit, entity, direction, (eid,), field)
@@ -169,3 +186,110 @@ def test_budget_stopping_judge_preserves_completed_numeric_checks(ledger):
     findings, stop = verify_draft("P&L was $1.09mm due to the Treasury curve [E4].", ledger, invoke)
     assert stop == "cost cap reached"
     assert [finding.status for finding in findings] == ["verified", "unsupported"]
+
+
+def test_named_record_cannot_borrow_an_aggregate_value():
+    led = EvidenceLedger()
+    led.record("top_spread_movers", {}, {"median_change_bp": 1.0,
+                                         "widest": [{"issuer": "ACME CORP", "change_bp": 4.0}]})
+    evidence = {e["id"]: _values(e["output"]) for e in led.entries}
+    acme = Claim("ACME widened 1bp", 1.0, "bp", "ACME", "up", ("E1",), "")
+    assert verify_claim(acme, evidence).reason.startswith("The claimed value is outside")
+    market = Claim("Spreads widened 1bp", 1.0, "bp", "the median issuer", "up", ("E1",), "")
+    assert verify_claim(market, evidence).status == "verified"
+
+
+@pytest.fixture
+def curve_ledger():
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, {"tenor_change_bp": {
+        "2Y": -4.0, "3Y": -3.0, "5Y": -5.0, "10Y": -5.0, "20Y": -5.0, "30Y": -4.0}})
+    return led
+
+
+ALL_TENORS = [f"tenor_change_bp.{t}" for t in ("2Y", "3Y", "5Y", "10Y", "20Y", "30Y")]
+LONG_END = [f"tenor_change_bp.{t}" for t in ("5Y", "10Y", "20Y", "30Y")]
+
+
+@pytest.mark.parametrize("sentence,scope,status,reason", [
+    # live Opus error: the 3y fell 3 bp, so "4–5 bp from 2y through 30y" is false
+    ("Yields fell 4–5 bp from 2y through 30y [E1].", ALL_TENORS, "mismatch", "tenor_change_bp.3Y = -3.0"),
+    ("Yields fell 4–5 bp across the belly and long end [E1].", LONG_END, "verified", "All 4 values"),
+    ("Yields fell 3–5 bp across the curve [E1].", ALL_TENORS, "verified", "All 6 values"),
+    ("Yields fell 2–5 bp across the curve [E1].", ALL_TENORS, "mismatch", "smallest and largest"),
+    ("Yields rose 4–5 bp across the belly and long end [E1].", LONG_END, "mismatch", "outside"),
+])
+def test_range_claims_cover_their_whole_scope(curve_ledger, sentence, scope, status, reason):
+    numeric = [{"anchor": 0, "field": "tenor_change_bp.2Y", "direction": "down", "scope": scope},
+               {"anchor": 1, "field": "tenor_change_bp.10Y", "direction": "down", "scope": scope}]
+    if "rose" in sentence:
+        numeric = [{**item, "direction": "up"} for item in numeric]
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": [], "causal": []})
+    findings, _ = verify_draft(sentence, curve_ledger, invoke)
+    assert [f.status for f in findings] == [status, status]
+    assert reason in findings[0].reason
+
+
+def test_range_without_scope_falls_back_to_endpoint_checks(curve_ledger):
+    numeric = [{"anchor": 0, "field": "tenor_change_bp.30Y", "direction": "down"},
+               {"anchor": 1, "field": "tenor_change_bp.30Y", "direction": "down"}]
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": [], "causal": []})
+    findings, _ = verify_draft("The 30y fell 4–5 bp [E1].", curve_ledger, invoke)
+    assert [f.status for f in findings] == ["verified", "mismatch"]
+
+
+@pytest.mark.parametrize("quantity,flagged", [
+    ("5 bp", False),               # anchored: the extractor over-reported
+    ("2s10s", False),              # a slope label, not a quantity
+    ("two issuers", True),         # a count in words is not anchored
+    ("3 bp", True),                # not in the sentence: the report is not dropped
+    ("DV01", False),               # a metric name, not a quantity
+])
+def test_unparsed_reports_are_checked_against_the_anchors(curve_ledger, quantity, flagged):
+    sentence = "The 2s10s slope held while two issuers and the 5y fell 5 bp, moving DV01 [E1]."
+    numeric = [{"anchor": 0, "field": "tenor_change_bp.5Y", "entity": "5y", "direction": "down"}]
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": [], "causal": [],
+                                  "unparsed": [{"sentence": 0, "quantity": quantity}]})
+    findings, _ = verify_draft(sentence, curve_ledger, invoke)
+    assert findings[0].status == "verified"
+    assert any(f.reason.startswith("The sentence asserts") for f in findings) == flagged
+
+
+def test_judgment_wrapped_in_prose_is_read(ledger):
+    draft = "Portfolio gained because of the Treasury curve move [E4]."
+    judged = {"judgments": [{"id": 0, "supported": True, "reason": "Curve contribution was positive."}]}
+    responses = iter([json.dumps({"numeric": [], "directional": [], "causal": [0]}),
+                      "Here is the assessment:\n" + json.dumps(judged) + "\nDone."])
+    findings, _ = verify_draft(draft, ledger, lambda stage, msgs: AIMessage(next(responses)))
+    assert [f.status for f in findings] == ["verified"]
+
+
+@pytest.mark.parametrize("draft,flagged", [
+    ("Curve summary. The 5y fell 5 bp [E1].", False),       # quote is anchored where it occurs
+    ("Curve summary. The 5y fell 5 bp; 7 bp elsewhere [E1].", True),   # quote absent everywhere
+])
+def test_misplaced_unparsed_quote(curve_ledger, draft, flagged):
+    quantity = "5 bp" if not flagged else "9 bp"
+    invoke, _ = invoke_responses({"numeric": [{"anchor": i, "field": "tenor_change_bp.5Y"} for i in
+                                              range(len(extract_numbers(sentences(draft)[1])))],
+                                  "directional": [], "causal": [],
+                                  "unparsed": [{"sentence": 0, "quantity": quantity}]})
+    findings, _ = verify_draft(draft, curve_ledger, invoke)
+    assert any(f.reason.startswith("The sentence asserts") for f in findings) == flagged
+
+
+@pytest.mark.parametrize("text,direction,status", [
+    ("Spreads widened, costing money [E1].", "up", "verified"),
+    ("Spreads tightened [E1].", "down", "mismatch"),
+    ("Treasury basis cheapened [E1].", "up", "verified"),
+])
+def test_spread_direction_paired_with_pnl_uses_the_bp_change(text, direction, status):
+    led = EvidenceLedger()
+    led.record("get_pnl_attribution", {}, {"portfolio": {"spread_usd_mm": -0.706, "basis_usd_mm": -1.558},
+                                           "corp_spread_change_bp": {"net_of_treasury_basis": 2.3},
+                                           "treasury_basis_bp_by_maturity_y": {"1.6": 2.6, "8.7": 1.8}})
+    evidence = {e["id"]: _values(e["output"]) for e in led.entries}
+    field = "portfolio.basis_usd_mm" if "basis" in text else "portfolio.spread_usd_mm"
+    claim = Claim(text, entity=text.split()[0], direction=direction, cited_evidence=("E1",), field=field,
+                  kind="direction")
+    assert verify_claim(claim, evidence).status == status

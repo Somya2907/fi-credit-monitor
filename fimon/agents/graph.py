@@ -64,11 +64,13 @@ def _cache_last_block(message):
 
 
 def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date, *,
-                prompt_caching: bool = False):
+                prompt_caching: bool = False, verifier_model=None, verifier_pricing=None):
+    """verifier_model (priced by verifier_pricing, an LLMConfig) does claim extraction and
+    causal judgment; by default the writer's model does. Both spend the one run budget."""
     monitor_llm = model.bind_tools(tool_schemas())
     ledger = toolbox.ledger
 
-    def invoke(llm, messages, stage):
+    def invoke(llm, messages, stage, pricing=None):
         guard.before_llm()
         try:
             response = llm.invoke(messages)
@@ -76,7 +78,7 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
             reason = f"{stage} model request failed ({type(error).__name__})"
             guard.events.append(reason)
             raise ModelCallFailed(reason) from error
-        guard.add_usage(response, stage)
+        guard.add_usage(response, stage, pricing)
         return response
 
     def monitor(state: BriefState):
@@ -136,7 +138,8 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
 
     def verify(state: BriefState):
         findings, reason = verify_draft(state["draft"], ledger,
-                                        lambda stage, msgs: invoke(model, msgs, stage))
+                                        lambda stage, msgs: invoke(verifier_model or model, msgs, stage,
+                                                                   verifier_pricing if verifier_model else None))
         claims = [finding.report() for finding in findings]
         failures = [finding.failure() for finding in findings if finding.status != "verified"]
         hist = state.get("history", []) + [{"draft": state["draft"], "claims": claims, "failures": failures}]
@@ -173,10 +176,11 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
 
 
 def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: date, *,
-                   prompt_caching: bool = False) -> dict:
+                   prompt_caching: bool = False, verifier_model=None, verifier_pricing=None) -> dict:
     """Run the graph. Never raises for guard or recursion stops: the result's status says
     what happened (published, blocked, aborted: ...)."""
-    graph = build_graph(model, toolbox, guard, as_of, prev, prompt_caching=prompt_caching)
+    graph = build_graph(model, toolbox, guard, as_of, prev, prompt_caching=prompt_caching,
+                        verifier_model=verifier_model, verifier_pricing=verifier_pricing)
     init = {"messages": [SystemMessage(prompts.MONITOR_SYSTEM),
                          HumanMessage(prompts.MONITOR_TASK.format(as_of=as_of, prev=prev))]}
     t0 = time.monotonic()

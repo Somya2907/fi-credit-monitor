@@ -382,7 +382,7 @@ def run_credit(day: date, top_n: int = 40) -> dict:
 
 
 # --------------------------------------------------------------------------- brief
-def run_brief(day: date, prev: date | None = None, model=None) -> dict:
+def run_brief(day: date, prev: date | None = None, model=None, verifier_model=None) -> dict:
     """Agents write the daily brief from tool outputs only. Writes reports/<day>/:
     brief.md (if it passes verification) or brief_blocked.md, ledger.jsonl and brief_run.json."""
     from .agents.graph import generate_brief
@@ -392,8 +392,11 @@ def run_brief(day: date, prev: date | None = None, model=None) -> dict:
     from .agents.tools import Toolbox
 
     cfg = LLMConfig.from_env()            # fails fast on missing model, key or prices
+    vcfg = LLMConfig.verifier_from_env()  # None: the writer's model verifies its own draft
     configure_tracing()
     model = model or make_chat_model(cfg)
+    if vcfg is not None:
+        verifier_model = verifier_model or make_chat_model(vcfg)
     print(f"Brief {day}: building engine state ...")
     t0 = time.monotonic()
     state = load_state(day, prev)
@@ -403,13 +406,14 @@ def run_brief(day: date, prev: date | None = None, model=None) -> dict:
                      cache_read_multiplier=cfg.cache_read_multiplier,
                      cache_write_multiplier=cfg.cache_write_multiplier)
     res = generate_brief(model, Toolbox(state, ledger, guard), guard, state.as_of, state.prev,
-                         prompt_caching=cfg.prompt_caching)
+                         prompt_caching=cfg.prompt_caching, verifier_model=verifier_model, verifier_pricing=vcfg)
 
     out = REPORTS / day.isoformat()
     out.mkdir(parents=True, exist_ok=True)
     ledger.save(out / "ledger.jsonl")
     run = {"run_id": ledger.run_id, "date": day.isoformat(), "prev": state.prev.isoformat(),
-           "model": cfg.model, "engine_state_build_s": round(build_s, 1), **res}
+           "model": cfg.model, "verifier_model": vcfg.model if vcfg else cfg.model,
+           "engine_state_build_s": round(build_s, 1), **res}
     (out / "brief_run.json").write_text(json.dumps(run, indent=1, default=str))
     for stale in ("brief.md", "brief_blocked.md"):
         (out / stale).unlink(missing_ok=True)

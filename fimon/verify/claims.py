@@ -15,7 +15,7 @@ _SENTENCE = re.compile(r"(?<!\bInc\.)(?<!\bCo\.)(?<!\bCorp\.)(?<!\bLtd\.)(?<!\bU
                        r"(?<=[.!?])\s+(?!\[E\d)(?=\S)", re.IGNORECASE)
 _MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
 _LABEL = re.compile(
-    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}s\d{1,2}s|(?:8-K|10-[KQ]|20-F|40-F|6-K)s?)\b"
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}s\d{1,2}s|(?:8-K|10-[KQ]|20-F|40-F|6-K)s?|day[- ]?\d)\b"
     rf"|\b(?:\d{{1,2}}\s+{_MONTH}|{_MONTH}\s+\d{{1,2}}),?\s+\d{{4}}\b"
     r"|\b\d+(?:\.\d+)?[- ](?:year|month)(?=\s+(?:Treasury|rate|yield|bond|note|tenor|point)\b)",
     re.IGNORECASE,
@@ -24,7 +24,7 @@ _NUMBER = re.compile(
     r"(?<![\w.$])(?P<sign>[-+−])?\s*(?P<dollar>\$)?(?P<currency_sign>(?<=\$)[-+−])?"
     r"(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
     r"(?:\s*(?P<suffix>%|basis points?\b|bps?\b|percent\b|years?\b|yrs?\b|"
-    r"bn\b|billions?\b|mm\b|millions?\b|[xym]\b))?(?![\w.](?!\s|$))",
+    r"bn\b|billions?\b|mm\b|millions?\b|×|[xym]\b))?(?![\w.](?!\s|$))",
     re.IGNORECASE,
 )
 _RANGE_DASH = re.compile(r"(?<=\d)-(?=\d)")
@@ -49,14 +49,16 @@ class Claim:
     field: str | None = None
     number: str | None = None
     kind: Literal["numeric", "direction", "causal"] = "numeric"
+    range_part: Literal["low", "high"] | None = None    # an endpoint of "4–5 bp"
 
 
 class NumericContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
     anchor: int
-    field: str
+    field: str = ""          # a hint; range endpoints are often given only a scope
     entity: str | None = None
     direction: Direction | None = None
+    scope: list[str] = Field(default_factory=list)   # range endpoints: every field the range covers
 
 
 class DirectionContext(BaseModel):
@@ -67,12 +69,18 @@ class DirectionContext(BaseModel):
     direction: Direction
 
 
+class UnparsedQuantity(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sentence: int
+    quantity: str           # the exact words in the sentence, so code can check the report
+
+
 class Extraction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     numeric: list[NumericContext]
     directional: list[DirectionContext]
     causal: list[int]
-    unparsed: list[int] = Field(default_factory=list)
+    unparsed: list[UnparsedQuantity | int] = Field(default_factory=list)
 
 
 def sentences(text: str) -> list[str]:
@@ -108,7 +116,7 @@ def _unit(suffix: str, currency: bool) -> Unit:
         return "pct"
     if suffix.startswith("y"):
         return "y"
-    if suffix == "x":
+    if suffix in ("x", "×"):
         return "x"
     return "count"
 
@@ -118,8 +126,9 @@ def extract_numbers(text: str) -> list[Claim]:
     body = _CITE.sub(" ", text)
     body = _LABEL.sub(" ", body)
     body = _RANGE_DASH.sub("–", body)
+    body = re.sub(r"(?<![\w.])–(?=\$?\d)", "−", body)    # "–2.03x": an en dash used as a minus sign
     matches = list(_NUMBER.finditer(body))
-    claims = []
+    claims, ranged = [], set()
     for index, match in enumerate(matches):
         suffix = (match["suffix"] or "").lower()
         currency = bool(match["dollar"])
@@ -134,9 +143,14 @@ def extract_numbers(text: str) -> list[Claim]:
             if body[match.end():next_number.start()].strip() == "–":
                 suffix = (next_number["suffix"] or "").lower()
                 currency = currency or bool(next_number["dollar"])
+                ranged.add(index + 1)
         amount = float(match["amount"].replace(",", ""))
         if (match["sign"] or match["currency_sign"]) in ("-", "−"):
             amount = -amount
+        if index + 1 < len(matches) and body[match.end():matches[index + 1].start()].strip() == "–":
+            part = "low"
+        else:
+            part = "high" if index in ranged else None
         claims.append(Claim(text, amount, _unit(suffix, currency), cited_evidence=citations(text),
-                            number=match[0].strip()))
+                            number=match[0].strip(), range_part=part))
     return claims

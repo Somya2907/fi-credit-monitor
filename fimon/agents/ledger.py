@@ -76,12 +76,19 @@ class RunGuard:
     llm_calls: list[dict] = field(default_factory=list)
     _seen: set = field(default_factory=set)
 
+    spent_usd: float = 0.0
+
     @property
     def cost_usd(self) -> float:
-        uncached = self.tokens_in - self.cache_read - self.cache_creation
-        priced_input = uncached + self.cache_read * self.cache_read_multiplier
-        priced_input += self.cache_creation * self.cache_write_multiplier
-        return (priced_input * self.price_in_per_mtok + self.tokens_out * self.price_out_per_mtok) / 1e6
+        return self.spent_usd
+
+    @staticmethod
+    def call_cost(pricing, tokens_in: int, tokens_out: int, cache_read: int, cache_creation: int) -> float:
+        """USD for one response; tokens_in includes cache reads and writes (LangChain's total)."""
+        uncached = tokens_in - cache_read - cache_creation
+        priced_input = uncached + cache_read * pricing.cache_read_multiplier
+        priced_input += cache_creation * pricing.cache_write_multiplier
+        return (priced_input * pricing.price_in_per_mtok + tokens_out * pricing.price_out_per_mtok) / 1e6
 
     def before_tool(self, name: str, args: dict) -> None:
         key = (name, canonical_args(args))
@@ -103,8 +110,9 @@ class RunGuard:
             self.events.append(msg)
             raise CostCapExceeded(msg)
 
-    def add_usage(self, message, stage: str = "") -> None:
-        """Record a completed response, including usage reported for cached input."""
+    def add_usage(self, message, stage: str = "", pricing=None) -> None:
+        """Record a completed response, including usage reported for cached input.
+        pricing (an LLMConfig) prices a call to a different model; default: this guard's prices."""
         u = getattr(message, "usage_metadata", None)
         details = (u or {}).get("input_token_details") or {}
         tokens_in = 0
@@ -124,8 +132,13 @@ class RunGuard:
         self.tokens_out += tokens_out
         self.cache_read += cache_read
         self.cache_creation += cache_creation
-        self.llm_calls.append({"stage": stage, "tokens_in": tokens_in, "tokens_out": tokens_out,
-                               "cache_read": cache_read, "cache_creation": cache_creation})
+        cost = self.call_cost(pricing or self, tokens_in, tokens_out, cache_read, cache_creation)
+        self.spent_usd += cost
+        call = {"stage": stage, "tokens_in": tokens_in, "tokens_out": tokens_out,
+                "cache_read": cache_read, "cache_creation": cache_creation, "cost_usd": round(cost, 6)}
+        if model := getattr(pricing, "model", None):
+            call["model"] = model
+        self.llm_calls.append(call)
 
     def report(self) -> dict:
         return {"n_tool_calls": self.n_tool_calls, "n_llm_calls": self.n_llm_calls,

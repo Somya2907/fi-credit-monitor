@@ -166,7 +166,20 @@ def test_cached_tokens_are_priced_as_part_of_total_input(writes):
     report = g.report()
     assert report["tokens_in"] == 10_000
     assert report["llm_calls"] == [{"stage": "monitor", "tokens_in": 10_000, "tokens_out": 1_000,
-                                    "cache_read": 7_000, "cache_creation": 2_000}]
+                                    "cache_read": 7_000, "cache_creation": 2_000, "cost_usd": 0.046}]
+
+
+def test_each_call_is_priced_at_its_own_models_rates():
+    from fimon.agents.llm import LLMConfig
+    g = RunGuard(5.0, 25.0, cost_cap_usd=0.25)
+    sonnet = LLMConfig("bedrock:sonnet", 3.0, 15.0, cache_read_multiplier=0.1, cache_write_multiplier=1.25)
+    msg = AIMessage("x", usage_metadata={"input_tokens": 10_000, "output_tokens": 1_000, "total_tokens": 11_000})
+    g.add_usage(msg, "writer")
+    g.add_usage(msg, "claim_extraction", sonnet)
+    assert g.cost_usd == pytest.approx(0.075 + 0.045)
+    calls = g.report()["llm_calls"]
+    assert [c["cost_usd"] for c in calls] == [0.075, 0.045]
+    assert "model" not in calls[0] and calls[1]["model"] == "bedrock:sonnet"
 
 
 def test_tool_timeout(state):
@@ -231,6 +244,21 @@ def run(state, responses, *, prompt_caching=False, **guard_kw):
     g = RunGuard(1.0, 5.0, **guard_kw)
     tb = Toolbox(state, EvidenceLedger(), g)
     return generate_brief(model, tb, g, D1, D0, prompt_caching=prompt_caching), tb, model
+
+
+def test_verifier_model_does_extraction_at_its_own_prices(state):
+    from fimon.agents.llm import LLMConfig
+    draft = draft_for(state)
+    writer = ScriptedChatModel(responses=monitor_turns() + verified_turn(draft)[:1])
+    checker = ScriptedChatModel(responses=verified_turn(draft)[1:])
+    g = RunGuard(1.0, 5.0)
+    tb = Toolbox(state, EvidenceLedger(), g)
+    cheap = LLMConfig("bedrock:checker", 0.5, 2.5)
+    res = generate_brief(writer, tb, g, D1, D0, verifier_model=checker, verifier_pricing=cheap)
+    assert res["status"] == "published" and writer.i == 3 and checker.i == 1
+    calls = res["guard"]["llm_calls"]
+    assert [c["stage"] for c in calls][-1] == "claim_extraction" and calls[-1]["model"] == "bedrock:checker"
+    assert res["guard"]["cost_usd"] == pytest.approx(3 * 0.002 + 0.001)
 
 
 def test_graph_publishes_a_cited_brief(state):
@@ -343,6 +371,26 @@ def test_config_requires_model_and_prices(monkeypatch):
     monkeypatch.setenv("LLM_TEMPERATURE", "none")
     cfg = LLMConfig.from_env()
     assert cfg.temperature is None and cfg.cost_cap_usd == 0.25
+
+
+def test_verifier_config_is_optional_and_priced_separately(monkeypatch):
+    from fimon.agents.llm import ConfigError, LLMConfig
+    monkeypatch.setenv("LLM_TIMEOUT_S", "60")
+    monkeypatch.setenv("LLM_COST_CAP_USD", "0.5")
+    monkeypatch.delenv("VERIFIER_LLM_MODEL", raising=False)
+    assert LLMConfig.verifier_from_env() is None
+    monkeypatch.setenv("VERIFIER_LLM_MODEL", "bedrock:global.anthropic.claude-sonnet-4-6")
+    monkeypatch.delenv("VERIFIER_LLM_PRICE_IN_PER_MTOK", raising=False)
+    with pytest.raises(ConfigError, match="VERIFIER_LLM_PRICE_IN_PER_MTOK"):
+        LLMConfig.verifier_from_env()
+    monkeypatch.setenv("VERIFIER_LLM_PRICE_IN_PER_MTOK", "3")
+    monkeypatch.setenv("VERIFIER_LLM_PRICE_OUT_PER_MTOK", "15")
+    monkeypatch.delenv("VERIFIER_LLM_TIMEOUT_S", raising=False)
+    v = LLMConfig.verifier_from_env()
+    assert (v.model, v.price_in_per_mtok, v.price_out_per_mtok) == ("bedrock:global.anthropic.claude-sonnet-4-6", 3, 15)
+    assert v.timeout_s == 60 and v.cost_cap_usd == 0.5 and v.cache_read_multiplier == 0.1
+    monkeypatch.setenv("VERIFIER_LLM_TIMEOUT_S", "120")
+    assert LLMConfig.verifier_from_env().timeout_s == 120
 
 
 def test_rendered_brief_has_evidence_index_and_blocked_banner(state):
