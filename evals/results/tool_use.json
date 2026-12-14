@@ -1,0 +1,23 @@
+{
+ "model": "bedrock:global.anthropic.claude-opus-4-6-v1",
+ "date": "2026-12-11",
+ "questions": 24,
+ "tool_selection_accuracy": 1.0,
+ "argument_accuracy": 1.0,
+ "answer_numeric_accuracy": 1.0,
+ "answer_checked": 21,
+ "failures": [],
+ "cost_usd": 0.6751,
+ "minutes": 3.1,
+ "as_run": {
+  "argument_accuracy": 0.958,
+  "answer_numeric_accuracy": 0.952
+ },
+ "rescoring_note": "Re-scored from the saved answers after fixing two scorer bugs found in this run: the optional mover count n (T09 passed n=1) was treated as a wrong argument, and '$656k' was not parsed (T24). No model calls were repeated.",
+ "unscored_answers_checked_by_hand": {
+  "checked_by": "Claude, against the engine outputs (no human review)",
+  "T07": "correct: Energy -0.127, Communications -0.125, Banking -0.122 $mm spread P&L",
+  "T20": "correct: the five cheapest Banking bonds vs issuer curves, all residuals and z-scores match",
+  "T21": "correct: all 7 watchlist issuers with their rules and ratios; it counts items itself ('Seven issuers'), which the brief writer's rules forbid"
+ }
+}

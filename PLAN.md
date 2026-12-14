@@ -71,11 +71,12 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 
 ## Phase 5: Evaluation  (MUST, ~2h; this becomes the resume metrics)
 
-- [ ] **5.1 Error injection** in `evals/inject.py`: take clean verified briefs and inject about 100 errors (wrong number ±10–50%, flipped direction, swapped issuer or sector, wrong tenor, fabricated cause). Measure **catch rate by error type** and the **false-alarm rate on clean briefs**. Save to `evals/results/verifier.json`.
-- [ ] **5.2 Tool-use gold set** in `evals/tool_gold.jsonl`: about 20–25 PM questions ("What if the 10y rises 50bp and BBB spreads widen 30%?") with the expected tool and args. Score tool selection accuracy, argument accuracy, and answer numeric accuracy against the engine.
-- [ ] **5.3 Judge calibration (SHOULD):** hand-label about 50 qualitative claims and report how often the LLM judge agrees with you.
-- [ ] **5.4 Writer's raw error rate** before verification vs after (from the run logs).
-- [ ] Accept: `python -m evals.run_all` prints a results table, and the README Evaluation section is updated.
+- [x] **5.1 Error injection** in `evals/inject.py`: take clean verified briefs and inject about 100 errors (wrong number ±10–50%, flipped direction, swapped issuer or sector, wrong tenor, fabricated cause). Measure **catch rate by error type** and the **false-alarm rate on clean briefs**. Save to `evals/results/verifier.json`.
+- [x] **5.2 Tool-use gold set** in `evals/tool_gold.jsonl`: about 20–25 PM questions ("What if the 10y rises 50bp and BBB spreads widen 30%?") with the expected tool and args. Score tool selection accuracy, argument accuracy, and answer numeric accuracy against the engine.
+- [x] **5.3 Judge calibration (SHOULD):** hand-label about 50 qualitative claims and report how often the LLM judge agrees with you.
+- [x] **5.4 Writer's raw error rate** before verification vs after (from the run logs).
+- [x] Accept: `python -m evals.run_all` prints a results table, and the README Evaluation section is updated.
+  - Done 2026-12-14. Results are saved as `verifier_v1_seed7.json` (dev), `verifier_v2_seed11.json` (held-out seed) and `verifier_clean_v3.json`, not one `verifier.json`, plus `tool_use.json`, `judge.json` and `writer.json`. Judge labels come from Claude and Codex labelling separately, not a human. The writer adjudication is Claude's.
 
 ---
 

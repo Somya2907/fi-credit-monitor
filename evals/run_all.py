@@ -40,10 +40,12 @@ def rows():
                     f"{c['briefs_with_any_false_alarm']}/{c['verification_passes']} passes flagged"))
     r = _load("tool_use")
     out.append(("Tool use, gold questions",
-                f"tools {r['tool_selection_accuracy']:.0%}, args {r['argument_accuracy']:.0%}, answers {r['answer_numeric_accuracy']:.0%} (n={r['questions']})"
+                f"tools {r['tool_selection_accuracy']:.0%}, args {r['argument_accuracy']:.0%} (n={r['questions']}), "
+                f"answers {r['answer_numeric_accuracy']:.0%} of {r['answer_checked']} scored"
+                + (f" + {len(r['unscored_answers_checked_by_hand']) - 1} checked by hand" if r.get('unscored_answers_checked_by_hand') else "")
                 if r else "not run", f"${r['cost_usd']:.2f}" if r else "needs approval (~$1)"))
     r = _load("judge")
-    out.append(("Causal judge vs hand labels",
+    out.append(("Causal judge vs reference labels",
                 f"agreement {r['agreement']:.0%}, kappa {r['cohen_kappa']} (n={r['labeled']})" if r else "not run",
                 f"labels by {r.get('labeler', 'human')}" if r else "needs labels in reports/evals/judge_labels.csv"))
     r = _load("writer")

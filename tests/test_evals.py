@@ -80,3 +80,14 @@ def test_writer_errors_and_summary_table_run_offline(tmp_path, monkeypatch):
     names = [r[0] for r in run_all.rows()]
     assert "Writer first drafts (before verification)" in names
     assert "Tool use, gold questions" in names
+
+
+def test_tool_use_scoring_reads_k_suffix_and_ignores_mover_count():
+    from evals.tool_use import answer_has, call_matches
+
+    assert answer_has("DV01 is roughly **$651k** (analytic) or **$656k** (full revaluation).", 655630.0)
+    assert not answer_has("DV01 is roughly $600k.", 655630.0)
+    assert call_matches({"name": "top_spread_movers", "args": {"by": "issuer", "n": 1}},
+                        {"tool": "top_spread_movers", "args": {"by": "issuer"}}) == (True, True)
+    assert call_matches({"name": "top_spread_movers", "args": {"by": "sector"}},
+                        {"tool": "top_spread_movers", "args": {"by": "issuer"}}) == (True, False)

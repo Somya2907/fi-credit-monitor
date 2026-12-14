@@ -1,0 +1,48 @@
+{
+ "judge_model": "bedrock:global.anthropic.claude-sonnet-4-6",
+ "labeler": "claude+codex (blind, disagreements adjudicated)",
+ "labels_vs_source": {
+  "real": {
+   "n": 30,
+   "labeled_supported": 26
+  },
+  "invented_cause": {
+   "n": 10,
+   "labeled_supported": 0
+  },
+  "swapped_driver": {
+   "n": 10,
+   "labeled_supported": 0
+  }
+ },
+ "labeled": 50,
+ "agreement": 0.92,
+ "cohen_kappa": 0.839,
+ "confusion": {
+  "label_sup__judge_sup": 26,
+  "label_sup__judge_unsup": 0,
+  "label_unsup__judge_sup": 4,
+  "label_unsup__judge_unsup": 20
+ },
+ "by_source": {
+  "real": {
+   "n": 30,
+   "agree": 27
+  },
+  "invented_cause": {
+   "n": 10,
+   "agree": 10
+  },
+  "swapped_driver": {
+   "n": 10,
+   "agree": 9
+  }
+ },
+ "cost_usd": 0.22,
+ "judge_errors": {
+  "J12": "real; scope overstatement (SpaceX 10-K)",
+  "J19": "real; change net of basis joined to raw level (now caught by the deterministic mixed-basis check)",
+  "J27": "swapped driver inside the scenario description (60% spread widening called roll/carry drag)",
+  "J46": "real; unsupported superlative (most stressed); J10, the same superlative, was judged unsupported"
+ }
+}

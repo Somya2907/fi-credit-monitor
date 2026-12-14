@@ -174,7 +174,7 @@ def score(batch: int = 10, budget: float = 0.5, labeler: str = "human"):
     p_h, p_j = sum(h for _, h, _, _ in rows) / n, sum(j for _, _, j, _ in rows) / n
     expected = p_h * p_j + (1 - p_h) * (1 - p_j)
     kappa = (agree / n - expected) / (1 - expected) if expected < 1 else None
-    confusion = {f"human_{'sup' if h else 'unsup'}__judge_{'sup' if j else 'unsup'}":
+    confusion = {f"label_{'sup' if h else 'unsup'}__judge_{'sup' if j else 'unsup'}":
                  sum(r[1] == h and r[2] == j for r in rows) for h in (True, False) for j in (True, False)}
     by_source = {s: {"n": sum(r[3] == s for r in rows), "agree": sum(r[3] == s and r[1] == r[2] for r in rows)}
                  for s in ("real", "invented_cause", "swapped_driver")}

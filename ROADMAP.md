@@ -28,9 +28,10 @@ Agent tools: `get_portfolio_summary`, `get_pnl_attribution`, `top_spread_movers`
 
 ### 4. Evaluation  `evals/`
 - Engine: validation vs iShares on the full universe (above)
-- Tool use: a 20–25 question gold set, scoring tool selection, argument accuracy and answer accuracy
-- Verifier: error injection (wrong numbers, flipped direction, wrong issuer, unsupported cause), measuring catch rate by error type and the false-alarm rate on clean briefs
-- LLM judge for qualitative claims, checked against ~50 hand-labelled claims
+- [x] Tool use: 24-question gold set. Right tool 24/24, right arguments 24/24 (23/24 before a scorer fix), answers 21/21 scored + 3 checked by hand
+- [x] Verifier: error injection across 5 types. 92% caught on a held-out seed (70/76); 0.2% false alarms on clean drafts after fixes (not held out)
+- [x] LLM judge vs 50 claims labelled by Claude and Codex (not a human): 92% agreement, κ 0.84, all misses lenient
+- [x] Writer first-draft error rate: 1.8 material errors per 100 claims; 1 material error published in 3 Phase 4 briefs
 
 ### 5. Run health  (LangSmith tracing + SQLite run log)
 Records cost, tokens, latency (p50/p95), tool calls, loop guard (`recursion_limit`, max 12 tool calls, repeated-call stop), failures and the verifier pass rate. Every brief ends with a run-health footer.

@@ -38,6 +38,7 @@ def _normalize(tool: str, args: dict) -> dict:
         out = schema.model_validate(args or {}).model_dump()
     except Exception:
         return {"__invalid__": json.dumps(args, sort_keys=True)}
+    out.pop("n", None)      # how many movers to list: any n >= 1 returns the same leaders
     if out.get("rate_shifts_bp"):
         out["rate_shifts_bp"] = {f"{float(k):g}": float(v) for k, v in out["rate_shifts_bp"].items()}
     if isinstance(out.get("issuer"), str):
@@ -79,7 +80,9 @@ def _find(outputs: list[dict], path: str):
 
 def answer_has(answer: str, value: float) -> bool:
     """The answer quotes the value, allowing rounding and the units the writer may use
-    ($655,630 or $655.6k; 834.6mm)."""
+    ($655,630 or $655.6k; 834.6mm). The shared claim parser does not read a 'k' suffix, so
+    '$656k' is written out as '$656,000' first."""
+    answer = re.sub(r"\$(\d+(?:\.\d+)?)\s*k\b", lambda m: f"${float(m[1]) * 1000:,.0f}", answer)
     for claim in extract_numbers(answer):
         quoted = abs(claim.value)
         number = (claim.number or "").replace(",", "")

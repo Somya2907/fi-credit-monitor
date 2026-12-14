@@ -63,6 +63,54 @@ The spread gap is only partly explained. Our MV-weighted z-spread (call-adjusted
 
 ---
 
+## AI evaluation
+
+The briefs are written by Claude Opus 4.6 and checked by a verifier that uses Claude Sonnet 4.6 for claim extraction and causal judgment. All results below are from live runs on 10–11 Dec 2026 data. `python -m evals.run_all` prints them from `evals/results/` without calling a model.
+
+| What was measured | Result |
+|---|---|
+| **Verifier catch rate**, injected errors, held-out seed | **70 / 76 (92%)**: wrong number 16/16, fabricated cause 16/16, wrong tenor 11/12, flipped direction 14/16, swapped issuer or sector 13/16 |
+| Verifier catch rate, development seed | 80 / 94 (85%) |
+| **Verifier false alarms**, clean drafts | **1 / 447 claims (0.2%)** after fixes; 7 / 448 (1.6%) before them |
+| **Tool use**, 24 portfolio-manager questions (Opus 4.6) | Right tool **24 / 24**, right arguments **24 / 24**, answers match the engine **21 / 21** scored + 3 checked by hand |
+| **Causal judge** vs reference labels (50 claims) | **46 / 50 agree (92%, Cohen's κ 0.84)**. All 4 misses are lenient |
+| **Writer**, first drafts before verification | 18 material + 9 minor errors in 11 drafts (**1.8 material errors per 100 claims**) |
+| **Published briefs**, after the Phase 4 verifier | 1 material + 1 minor error in 3 briefs. The 2 most recent have none |
+
+**How to read these numbers**
+
+- **Error injection** (`evals/inject.py`) puts one error into a sentence of a clean verified brief, across five types. A wrong number must differ from every cited value of its unit by more than twice the tolerance. Development used seed 7. Seed 11 drew new error positions after the fixes, so it is held out for the errors only. The clean drafts (one per day, 12-10 and 12-11) were used in both runs. The 0.2% false-alarm rate was measured on the same drafts the fixes came from, so it is not held out. The remaining false alarm is a direction the extractor attached to "Treasury cash prices richened".
+- **Remaining verifier misses** (held-out seed): a "not available" claim moved to another issuer, move words at sector level ("led sector tightening"), and range scopes the extractor drew too narrowly ("from 1y outward…").
+- **Tool use** (`evals/tool_use.py`, `evals/tool_gold.jsonl`): as first scored, argument accuracy was 23/24 and answer accuracy 20/21. Both failures were bugs in the scorer, not the model: an optional result count (`n=1`) was treated as a wrong argument, and "$656k" wasn't parsed. The saved answers were re-scored with no new model calls. Claude checked the 3 answers that list items instead of numbers against the engine outputs: all were correct.
+- **Judge calibration** (`evals/judge.py`): 30 real sentences from the briefs, 10 with an invented market cause and 10 with a swapped P&L driver.
+  - **Who labelled them:** Claude and Codex labelled each claim separately, without seeing which ones had been altered. They agreed on 48 of 50 (κ 0.92), and the two disagreements were settled by re-reading the evidence. **No human labelled them**, so this measures agreement with careful LLM reviewers, not with an analyst.
+  - **What the judge missed:** it caught all invented causes and 9 of 10 swapped drivers. Its 4 misses all passed claims that should fail. In each, the numbers match and the wording is wrong:
+    - an unsupported superlative ("CVS is the most stressed"; the watchlist doesn't rank stress);
+    - a scope overstatement ("SpaceX has no full-year 10-K"; the data says only that SEC's database has none);
+    - a driver swapped inside a scenario description;
+    - a spread change net of the Treasury basis joined to a raw spread level.
+  - **What changed as a result:** the last case is now caught in code (see below). The other three are reasons not to rely on the judge for wording.
+- **Writer error rate** (`evals/writer_errors.py`, `evals/writer_adjudication.json`):
+  - **How errors were found:** Claude adjudicated the first draft of each of the 11 live runs from the logs. Every verifier flag was checked against its evidence, and the drafts were searched for the error patterns found. No human has reviewed this.
+  - **The two grades:** *material* means false or unsupported. *Minor* means shorthand that claims more than the evidence shows.
+  - **Material errors** (18):
+    - false ranges, ×5 ("fell 4–5 bp from 2y through 30y"; the 3y fell 3);
+    - counts the writer made itself, ×5 ("seven issuers");
+    - "most stressed", ×4;
+    - "front-end rates were unchanged", ×2;
+    - a mixed-basis spread move, ×1;
+    - a wrong citation, ×1.
+  - **Minor errors:** the SpaceX 10-K wording, ×9.
+  - The rate per 100 claims uses the 9 first drafts with a claim log (944 claims).
+- **Mixed-basis check, added from this evaluation:** "ORACLE tightened 13.2 bp to 372.9 bp" joined a change net of the Treasury basis to a raw z-spread level; the raw move was 10.9 bp. The verifier now compares a change joined to a level with the move between the cited day-0 and day-1 levels. It flags that sentence in all 3 drafts of its run and nothing else in the 1,106 logged sentences. It hasn't yet been through a live brief.
+- **Cost of Phase 5:**
+  - Error injection: $1.72 (development seed), $1.46 (held-out seed), and up to $2 for a run that crashed (cost not recorded).
+  - Clean re-check: $0.48.
+  - Judge scoring: $0.22.
+  - Tool use: $0.68.
+
+---
+
 ## What it computes
 
 Model portfolio: **$600mm Treasuries (GOVT holdings) + $400mm IG corporates (LQD holdings)**. These are real bonds at real prices; only the position sizes are an assumption.
@@ -176,7 +224,7 @@ How it got there (eight live runs with this verifier, all on the same day's data
 - **False alarms came from the verifier, not the writer.** The first run flagged 13 correct claims, and the first Sonnet runs flagged more. The causes were tenors written as "5y CMT", a tool key with its unit in the middle, field hints pointing at another entry's layout, descriptive subjects ("Total portfolio", "Treasury basis") treated as records, directions attached to levels, quoted "unparsed" words with no number in them, "×" for "x", an en dash as a minus sign, and stray keys that voided a whole extraction. Each fix has a regression test that also checks that the error it guards against still fails.
 - **Cost.** One verification pass (claim extraction plus causal judgment) measured $0.10–0.13 on Sonnet 4.6. On Opus 4.6, extraction alone measured $0.11 in its one live call. Extraction is output-heavy (3,300–4,900 tokens for about 100 claims). Monitor plus writer measured $0.15–0.19. A brief that passes first time costs about $0.30, one revision $0.39–0.42, and two revisions $0.51–0.61. **The code default $0.25 cap cannot publish a verified brief.** `.env.example` sets `LLM_COST_CAP_USD=0.60`, which covers two revisions; the earlier runs used one-off caps of $0.50–0.75.
 
-Known limits: the extractor chooses each range's or group's scope, so a scope that is too narrow can let a wrong claim through. Strict *flat* treats a 1 bp move as a change. Causal verdicts come from one model call, and the judge is calibrated in Phase 5.
+Known limits: the extractor chooses each range's or group's scope, so a scope that is too narrow can let a wrong claim through. Strict *flat* treats a 1 bp move as a change. Causal verdicts come from one model call; see [AI evaluation](#ai-evaluation) for how often the judge agrees with reference labels, and how it errs.
 
 Outputs are `reports/<date>/brief.md` (or `brief_blocked.md`), `ledger.jsonl` and `brief_run.json`. The run log records status, tool calls, tokens, cost, latency, guard events, each draft and its claim verdicts.
 
@@ -233,7 +281,7 @@ Results are written to `reports/<date>/`: `validation_summary.json`, `validation
 - **Treasury basis.** The curve is the CMT par curve, not one fitted to the Treasuries held. Attribution measures how actual Treasury prices moved relative to CMT (bucket medians by maturity) and keeps that out of credit. Static spread levels are still quoted vs CMT.
 - **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Only the top 40 issuers have a hand-checked SEC mapping. The automatic name matches (see the credit mapping table) are not checked.
 - **Credit fundamentals are annual and US GAAP only.** They come from the latest 10-K (10-Q data is not used yet), so they can be up to a year old. IFRS filers (e.g. Novartis) and company-specific XBRL tags (e.g. PG&E's D&A) give "not available". For subsidiary issuers the ratios are the parent's consolidated figures.
-- **Claim extraction and causal review depend on model judgments.** Numeric, unit, direction and entity comparisons run in code. The extraction and entailment models still need evaluation on injected errors and hand-labelled claims (Phase 5).
+- **Claim extraction and causal review depend on model judgments.** Numeric, unit, direction, range, group and mixed-basis comparisons run in code. The extractor chooses each claim's field and scope, and the entailment judge is lenient on wording: it passed an unsupported superlative, a scope overstatement and a driver swapped inside a scenario description. Superlatives are not checked in code. The judge was calibrated against labels from two LLM reviewers, not a human.
 - **Tool timeouts can't kill a running computation.** Python threads can't be stopped: a timed-out tool is reported as failed, and its result is discarded when it finishes.
 - **Debt and interest definitions vary by filer.** Total debt uses the combined debt tag where it's filed, otherwise long-term plus current debt; leases are included only if the filer tags them that way. Where interest expense isn't tagged, cash interest paid is used and labelled as a proxy.
 - **Relative value has no ratings.** Sector flags mostly reflect credit quality; issuer-curve flags also catch structural differences (e.g. subordinated vs senior bank bonds) and low-coupon long bonds. Robust σ is floored at 5bp so quote noise isn't flagged. These are prompts to look, not trade signals.
