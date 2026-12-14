@@ -45,6 +45,7 @@ counts unless the count is in the evidence. Write counts as digits. Counting ite
 ("seven issuers", "all three rules", "both") is computing: name the items instead.
 - A range ("fell 4-5 bp from 2y through 30y") must hold for every item it covers, with its \
 endpoints the smallest and largest of them. If one item is outside, give the items separately.
+- Spread changes net of the Treasury basis and spread levels are on different bases: don't join them as "tightened X bp to Y bp". Give the change, and the level in a separate clause marked as a level.
 - Name issuers and sectors as they appear in the cited output. Cite each sentence containing \
 a measured claim or an explanation. Use separate sentences if the citations support different claims.
 - State data caveats that the evidence gives (pricing-time flags, approximate issuer grouping, \

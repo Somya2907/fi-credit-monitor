@@ -388,11 +388,55 @@ def _request(invoke, stage: str, instructions: str, payload, schema):
     return schema.model_validate_json(text)
 
 
-def _wording_findings(lines: list[str], evidence: dict[str, list[EvidenceValue]]) -> list[Finding]:
-    """Level comparisons ("fell to A from B") and spread or basis moves stated in words."""
+def _level_records(output) -> list[tuple[dict, str, str, str]]:
+    """Dicts holding a bp change with the day-0 and day-1 levels it is reported against:
+    (record, change key, day-0 key, day-1 key), e.g. a spread mover's change_bp and z_spread_day0/1_bp."""
+    found = []
+    if isinstance(output, dict):
+        for k0 in [k for k in output if re.fullmatch(r"(\w*?)day0_bp", str(k))]:
+            stem = k0[:-len("day0_bp")]
+            k1 = stem + "day1_bp"
+            kc = next((k for k in (stem + "change_bp", "change_bp") if k in output), None)
+            if kc and k1 in output and all(isinstance(output[k], (int, float)) for k in (k0, k1, kc)):
+                found.append((output, kc, k0, k1))
+        for value in output.values():
+            found.extend(_level_records(value))
+    elif isinstance(output, list):
+        for item in output:
+            found.extend(_level_records(item))
+    return found
+
+
+def _mixed_basis(line: str, outputs: list[dict]) -> list[Finding]:
+    """'tightened 13.2 bp to 372.9 bp' must equal the move between the cited levels."""
+    out = []
+    records = [r for o in outputs for r in _level_records(o)]
+    for c in wording.change_to_level(line):
+        tol_change = 0.5 * 10 ** -c["change_dp"] + 1e-9
+        tol_end = 0.5 * 10 ** -c["end_dp"] + 1e-9
+        for record, kc, k0, k1 in records:
+            if abs(abs(record[kc]) - abs(c["change"])) > tol_change or abs(record[k1] - c["end"]) > tol_end:
+                continue
+            raw = record[k1] - record[k0]
+            claim = Claim(line, entity=c["phrase"], cited_evidence=citations(line), field=kc, kind="numeric")
+            if abs(raw - c["change"]) > tol_change + 0.1:     # day-0/day-1 levels are rounded to 0.1 bp
+                out.append(Finding(claim, "mismatch",
+                                   f"'{c['phrase']}' joins {kc} = {record[kc]} to the level {k1} = {record[k1]}, "
+                                   f"but the levels moved {record[k0]} -> {record[k1]} = {raw:+.1f} bp: "
+                                   f"the change and the level are on different bases"))
+            break
+    return out
+
+
+def _wording_findings(lines: list[str], evidence: dict[str, list[EvidenceValue]],
+                      outputs: dict[str, dict] | None = None) -> list[Finding]:
+    """Level comparisons ("fell to A from B"), spread or basis moves stated in words, and
+    changes joined to levels on a different basis ("tightened 13.2 bp to 372.9 bp")."""
     out = []
     for line in lines:
         cited = [item for eid in citations(line) if eid in evidence for item in evidence[eid]]
+        if outputs:
+            out.extend(_mixed_basis(line, [outputs[eid] for eid in citations(line) if eid in outputs]))
         for problem in wording.level_conflicts(line):
             out.append(Finding(Claim(line, cited_evidence=citations(line), kind="direction"), "mismatch", problem))
         for phrase, kind, direction in wording.move_phrases(line):
@@ -523,7 +567,7 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
                       field=context.field, kind="direction")
         findings.append(verify_group(claim, context.scope, evidence) or verify_claim(claim, evidence))
 
-    findings.extend(_wording_findings(lines, evidence))
+    findings.extend(_wording_findings(lines, evidence, {e['id']: e['output'] for e in ledger.entries}))
     causal = set(extraction.causal) | {idx for idx, line in enumerate(lines) if has_causal_language(line)}
     pending = {}
     for idx in sorted(causal):

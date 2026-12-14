@@ -398,3 +398,25 @@ def test_credit_spread_direction_uses_the_net_of_basis_change(text, status):
     claim = Claim(text, entity="credit spread", direction="up", cited_evidence=("E1",),
                   field="portfolio.spread_usd_mm", kind="direction")
     assert verify_claim(claim, evidence).status == status
+
+
+def _mover_output():
+    return {"by": "issuer", "measure": "MV-weighted z-spread change, net of the Treasury basis",
+            "tightest": [{"issuer": "ORACLE", "z_spread_day0_bp": 383.8, "z_spread_day1_bp": 372.9,
+                          "change_bp": -13.2, "spread_pnl_usd_mm": 0.093}],
+            "2s10s": {"day0_bp": 15.0, "day1_bp": 14.0, "change_bp": -1.0}}
+
+
+@pytest.mark.parametrize("line, status", [
+    ("ORACLE tightened 13.2 bp to 372.9 bp [E1].", "mismatch"),          # net-of-basis change, raw level
+    ("ORACLE tightened 13.2 bp from 383.8 bp to 372.9 bp [E1].", "mismatch"),
+    ("2s10s flattened 1 bp to 14 bp [E1].", None),                        # same basis: no finding
+    ("ORACLE tightened 13.2 bp; its z-spread is 372.9 bp [E1].", None),   # level given separately
+])
+def test_mixed_basis_change_joined_to_level(line, status):
+    from fimon.verify.verifier import _mixed_basis
+
+    found = _mixed_basis(line, [_mover_output()])
+    assert [f.status for f in found] == ([status] if status else [])
+    if status:
+        assert "-10.9" in found[0].reason and "different bases" in found[0].reason

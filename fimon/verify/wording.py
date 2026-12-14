@@ -8,7 +8,9 @@ itself says next to a number and override or add to that interpretation:
   explicit sign ("cost +$2.91mm", "widened −1.5 bp") is a mismatch by itself;
 * "fell to $129.54bn from $92.57bn": the two levels must move the way the verb says;
 * move phrases without numbers ("spread tightening", "Treasury basis richened"): checked
-  against the cited spread or basis change fields.
+  against the cited spread or basis change fields;
+* "tightened 13.2 bp to 372.9 bp": a change joined to a level must equal the move between the
+  cited levels. A change net of the Treasury basis joined to a raw level fails.
 """
 from __future__ import annotations
 
@@ -93,4 +95,27 @@ def move_phrases(sentence: str) -> list[tuple[str, str, str]]:
         kind = "basis" if re.search(r"basis|cash", m["subject"], re.IGNORECASE) else "spread"
         up = re.match(r"widen|cheapen", m["word"], re.IGNORECASE) is not None
         out.append((m[0], kind, "up" if up else "down"))
+    return out
+
+
+_BP = r"(?P<{0}>[-+−]?\d[\d,]*(?:\.\d+)?)\s*(?:bp|bps)\b"
+_CHANGE_TO_LEVEL = re.compile(
+    rf"\b(?P<verb>{_MOVE_UP}|{_MOVE_DOWN})\s+(?:by\s+)?{_BP.format('change')}"
+    rf"(?:\s*,?\s*from\s+{_BP.format('start')})?\s*,?\s*to\s+{_BP.format('end')}", re.IGNORECASE)
+
+
+def decimals(text: str) -> int:
+    return len(text.split(".")[1]) if "." in text else 0
+
+
+def change_to_level(sentence: str) -> list[dict]:
+    """'tightened 13.2 bp to 372.9 bp' (optionally 'from 383.8 bp'): the change and the levels it
+    joins, with signs from the verb. Values keep their written precision for rounding tolerance."""
+    out = []
+    for m in _CHANGE_TO_LEVEL.finditer(sentence):
+        up = bool(_UP.match(m["verb"]))
+        change = _value(m["change"])
+        out.append({"phrase": m[0], "change": change if up else -change, "change_dp": decimals(m["change"]),
+                    "start": _value(m["start"]) if m["start"] else None,
+                    "end": _value(m["end"]), "end_dp": decimals(m["end"])})
     return out

@@ -122,3 +122,13 @@ def test_basis_phrase_ignores_the_net_of_basis_spread_field(ledger):
         return AIMessage(json.dumps({"numeric": [], "directional": [], "causal": []}))
     findings, _ = verify_draft("Treasury basis richened across the curve [E1].", led, invoke)
     assert {f.status for f in findings} == {"verified"}
+
+
+def test_change_to_level_parses_change_and_levels():
+    from fimon.verify.wording import change_to_level
+
+    [c] = change_to_level("ORACLE tightened 13.2 bp to 372.9 bp, generating +$0.093mm [E4].")
+    assert c["change"] == -13.2 and c["end"] == 372.9 and c["start"] is None and c["change_dp"] == 1
+    [c] = change_to_level("Spreads widened 4 bp from 100 bp to 104 bp [E1].")
+    assert c["change"] == 4 and c["start"] == 100 and c["end"] == 104
+    assert change_to_level("ORACLE tightened 13.2 bp; its z-spread is 372.9 bp [E4].") == []
