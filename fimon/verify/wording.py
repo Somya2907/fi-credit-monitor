@@ -10,7 +10,10 @@ itself says next to a number and override or add to that interpretation:
 * move phrases without numbers ("spread tightening", "Treasury basis richened"): checked
   against the cited spread or basis change fields;
 * "tightened 13.2 bp to 372.9 bp": a change joined to a level must equal the move between the
-  cited levels. A change net of the Treasury basis joined to a raw level fails.
+  cited levels. A change net of the Treasury basis joined to a raw level fails;
+* superlatives: "most stressed" ranks on nothing the evidence measures (unsupported), while
+  "largest tightener" or "largest key-rate DV01 in the 20y and 30y" name a metric whose
+  ranking the verifier checks against the cited values.
 """
 from __future__ import annotations
 
@@ -118,4 +121,40 @@ def change_to_level(sentence: str) -> list[dict]:
         out.append({"phrase": m[0], "change": change if up else -change, "change_dp": decimals(m["change"]),
                     "start": _value(m["start"]) if m["start"] else None,
                     "end": _value(m["end"]), "end_dp": decimals(m["end"])})
+    return out
+
+
+# Superlatives. Evaluative ones rank on a judgement the tools don't compute.
+_EVALUATIVE = re.compile(
+    r"\b(?:(?:most|least)\s+(?:stressed|vulnerable|at[- ]risk|risky|troubled|fragile|concerning|distressed)"
+    r"|riskiest|(?:weakest|strongest)\s+(?:credits?|names?|issuers?|balance\s+sheets?))\b", re.IGNORECASE)
+_SUPER = r"largest|biggest|heaviest|highest|greatest|standout|top|widest|lowest|weakest|smallest"
+# (pattern, field pattern, 'max'|'min'): the metric a superlative ranks on.
+_RANKED = [
+    (rf"\b(?:{_SUPER})\s+(?:\w+\s+)?tighteners?\b|\btightened\s+(?:the\s+)?most\b", r"(?:^|\.)change_bp$", "min"),
+    (rf"\b(?:{_SUPER})\s+(?:\w+\s+)?wideners?\b|\bwidest\s+movers?\b|\bwidened\s+(?:the\s+)?most\b",
+     r"(?:^|\.)change_bp$", "max"),
+    (rf"\b(?:{_SUPER})\s+key[- ]rate\b|\bkey[- ]rate\s+(?:dv01\s+)?(?:\w+\s+){{0,2}}(?:{_SUPER})\b",
+     r"key_rate_dv01", "max"),
+    (rf"\b(?:{_SUPER})\s+(?:watchlist\s+name|issuer|position|weight)\b", r"lqd_weight_pct$", "max"),
+    (r"\b(?:highest|most)\s+(?:leverage|leveraged)\b", r"debt_to_ebitda_x$", "max"),
+    (r"\b(?:lowest|weakest)\s+(?:interest\s+)?coverage\b", r"interest_coverage_x$", "min"),
+]
+_CLAUSE_BREAK = re.compile(r";|\bwhile\b|\bwhereas\b|\bbut\b", re.IGNORECASE)
+
+
+def evaluative_superlatives(sentence: str) -> list[str]:
+    """'most stressed', 'riskiest': superlatives the evidence has no ranking for."""
+    return [m[0] for m in _EVALUATIVE.finditer(sentence)]
+
+
+def ranked_superlatives(sentence: str) -> list[dict]:
+    """Superlatives that rank on a metric: the phrase, the clause it governs, the field pattern
+    and whether the subject should hold the largest or smallest value."""
+    out = []
+    for pattern, field, extreme in _RANKED:
+        for m in re.finditer(pattern, sentence, re.IGNORECASE):
+            starts = [0] + [b.end() for b in _CLAUSE_BREAK.finditer(sentence) if b.end() <= m.start()]
+            ends = [b.start() for b in _CLAUSE_BREAK.finditer(sentence) if b.start() >= m.end()] + [len(sentence)]
+            out.append({"phrase": m[0], "clause": sentence[max(starts):min(ends)], "field": field, "extreme": extreme})
     return out

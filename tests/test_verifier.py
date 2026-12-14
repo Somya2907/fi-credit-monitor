@@ -420,3 +420,29 @@ def test_mixed_basis_change_joined_to_level(line, status):
     assert [f.status for f in found] == ([status] if status else [])
     if status:
         assert "-10.9" in found[0].reason and "different bases" in found[0].reason
+
+
+def _rank_values():
+    from fimon.verify.verifier import _values
+
+    movers = {"widest": [{"issuer": "JACKSON FINANCIAL", "change_bp": 16.4}, {"issuer": "JEFFERIES FINANCIAL", "change_bp": 12.0}],
+              "tightest": [{"issuer": "ORACLE", "change_bp": -13.2}, {"issuer": "NATIONAL AUSTRALIA BANK", "change_bp": -3.9}]}
+    hedge = {"key_rate_dv01_usd": {"5y": 80373.0, "10y": 84857.0, "20y": 171553.0, "30y": 168833.0}}
+    return _values(movers) + _values(hedge)
+
+
+@pytest.mark.parametrize("line, statuses", [
+    ("CVS HEALTH is the most stressed: debt/EBITDA 6.97x [E1].", ["unsupported"]),
+    ("Boeing and CVS are among the most stressed watchlist names [E1].", ["unsupported"]),
+    ("ORACLE was the standout tightener at -13.2 bp [E1].", ["verified"]),
+    ("NATIONAL AUSTRALIA BANK was the largest tightener [E1].", ["mismatch"]),
+    ("The largest key-rate DV01 exposures are in the 20y and 30y [E1].", ["verified"]),
+    ("The largest key-rate DV01 exposures are in the 10y and 30y [E1].", ["mismatch"]),
+    # the superlative governs its own clause only
+    ("ORACLE was the largest tightener, while JACKSON FINANCIAL widened 16.4 bp [E1].", ["verified"]),
+    ("JACKSON FINANCIAL widened 16.4 bp, the largest move [E1].", []),          # no ranked phrase
+])
+def test_superlatives(line, statuses):
+    from fimon.verify.verifier import _superlatives
+
+    assert [f.status for f in _superlatives(line, _rank_values())] == statuses

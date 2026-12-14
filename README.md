@@ -89,7 +89,7 @@ The briefs are written by Claude Opus 4.6 and checked by a verifier that uses Cl
     - a scope overstatement ("SpaceX has no full-year 10-K"; the data says only that SEC's database has none);
     - a driver swapped inside a scenario description;
     - a spread change net of the Treasury basis joined to a raw spread level.
-  - **What changed as a result:** the last case is now caught in code (see below). The other three are reasons not to rely on the judge for wording.
+  - **What changed as a result:** the superlative and mixed-basis cases are now caught in code (see below). The other two are reasons not to rely on the judge for wording.
 - **Writer error rate** (`evals/writer_errors.py`, `evals/writer_adjudication.json`):
   - **How errors were found:** Claude adjudicated the first draft of each of the 11 live runs from the logs. Every verifier flag was checked against its evidence, and the drafts were searched for the error patterns found. No human has reviewed this.
   - **The two grades:** *material* means false or unsupported. *Minor* means shorthand that claims more than the evidence shows.
@@ -103,6 +103,11 @@ The briefs are written by Claude Opus 4.6 and checked by a verifier that uses Cl
   - **Minor errors:** the SpaceX 10-K wording, ×9.
   - The rate per 100 claims uses the 9 first drafts with a claim log (944 claims).
 - **Mixed-basis check, added from this evaluation:** "ORACLE tightened 13.2 bp to 372.9 bp" joined a change net of the Treasury basis to a raw z-spread level; the raw move was 10.9 bp. The verifier now compares a change joined to a level with the move between the cited day-0 and day-1 levels. It flags that sentence in all 3 drafts of its run and nothing else in the 1,106 logged sentences. It hasn't yet been through a live brief.
+- **Superlative check, added from this evaluation:**
+  - **Rankings nothing in the data measures** ("most stressed", "riskiest") are unsupported, and the writer is told to name the metric instead.
+  - **Rankings on a cited metric** ("largest tightener", "largest key-rate DV01 exposures are in the 20y and 30y", "largest watchlist name") must name the items that hold the top values among the cited records.
+  - **On the logs:** it flags "most stressed" in the 4 drafts where it appeared. It verifies the other 26 distinct ranked superlatives in the logged drafts, and raises no false alarms.
+  - **Limit:** it ranks only within the cited evidence. "LQD's largest issuer", checked against the 7-name watchlist, passes even though the watchlist doesn't cover all of LQD.
 - **Cost of Phase 5:**
   - Error injection: $1.72 (development seed), $1.46 (held-out seed), and up to $2 for a run that crashed (cost not recorded).
   - Clean re-check: $0.48.
@@ -281,7 +286,7 @@ Results are written to `reports/<date>/`: `validation_summary.json`, `validation
 - **Treasury basis.** The curve is the CMT par curve, not one fitted to the Treasuries held. Attribution measures how actual Treasury prices moved relative to CMT (bucket medians by maturity) and keeps that out of credit. Static spread levels are still quoted vs CMT.
 - **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Only the top 40 issuers have a hand-checked SEC mapping. The automatic name matches (see the credit mapping table) are not checked.
 - **Credit fundamentals are annual and US GAAP only.** They come from the latest 10-K (10-Q data is not used yet), so they can be up to a year old. IFRS filers (e.g. Novartis) and company-specific XBRL tags (e.g. PG&E's D&A) give "not available". For subsidiary issuers the ratios are the parent's consolidated figures.
-- **Claim extraction and causal review depend on model judgments.** Numeric, unit, direction, range, group and mixed-basis comparisons run in code. The extractor chooses each claim's field and scope, and the entailment judge is lenient on wording: it passed an unsupported superlative, a scope overstatement and a driver swapped inside a scenario description. Superlatives are not checked in code. The judge was calibrated against labels from two LLM reviewers, not a human.
+- **Claim extraction and causal review depend on model judgments.** Numeric, unit, direction, range, group and mixed-basis comparisons run in code. The extractor chooses each claim's field and scope, and the entailment judge is lenient on wording: it passed an unsupported superlative, a scope overstatement and a driver swapped inside a scenario description. Superlatives are checked in code, but only within the cited records, so a wider claim ("LQD's largest issuer" from the watchlist alone) passes. The judge was calibrated against labels from two LLM reviewers, not a human.
 - **Tool timeouts can't kill a running computation.** Python threads can't be stopped: a timed-out tool is reported as failed, and its result is discarded when it finishes.
 - **Debt and interest definitions vary by filer.** Total debt uses the combined debt tag where it's filed, otherwise long-term plus current debt; leases are included only if the filer tags them that way. Where interest expense isn't tagged, cash interest paid is used and labelled as a proxy.
 - **Relative value has no ratings.** Sector flags mostly reflect credit quality; issuer-curve flags also catch structural differences (e.g. subordinated vs senior bank bonds) and low-coupon long bonds. Robust σ is floored at 5bp so quote noise isn't flagged. These are prompts to look, not trade signals.

@@ -428,6 +428,50 @@ def _mixed_basis(line: str, outputs: list[dict]) -> list[Finding]:
     return out
 
 
+def _named(label: str, clause: str) -> bool:
+    label = label.strip()
+    if _TENOR.fullmatch(label) or re.fullmatch(r"\d+(?:\.\d+)?y", label):
+        return re.search(rf"(?<![\w.]){re.escape(label)}\b", clause, re.IGNORECASE) is not None
+    return len(label) > 2 and label.casefold() in clause.casefold()
+
+
+def _superlatives(line: str, cited: list[EvidenceValue]) -> list[Finding]:
+    """'most stressed' is unsupported; 'largest tightener' must hold the extreme cited value."""
+    out = []
+    for phrase in wording.evaluative_superlatives(line):
+        claim = Claim(line, entity=phrase, cited_evidence=citations(line), kind="direction")
+        out.append(Finding(claim, "unsupported", f"'{phrase}' ranks on a judgement no cited output measures: "
+                                                 f"name the metric instead (e.g. highest debt/EBITDA)"))
+    for sup in wording.ranked_superlatives(line):
+        values = [v for v in cited if v.entities and re.search(sup["field"], v.field)]
+        if not values:
+            continue
+        best = {}
+        for v in values:                       # one value per entity: its most extreme
+            key = v.entities[0]
+            if key not in best or (v.value > best[key] if sup["extreme"] == "max" else v.value < best[key]):
+                best[key] = v.value
+        named = {e for e in best if any(_named(alias, sup["clause"]) for v in values if v.entities[0] == e
+                                        for alias in v.entities)}
+        if not named:
+            continue
+        ranked = sorted(best, key=best.get, reverse=sup["extreme"] == "max")
+        top = ranked[:len(named)]
+        cutoff = best[top[-1]]
+        ok = all((best[e] >= cutoff) if sup["extreme"] == "max" else (best[e] <= cutoff) for e in named)
+        claim = Claim(line, entity=sup["phrase"], cited_evidence=citations(line), field=sup["field"], kind="numeric")
+        if ok:
+            out.append(Finding(claim, "verified", f"'{sup['phrase']}': {', '.join(sorted(named))} "
+                                                  f"{'is' if len(named) == 1 else 'are'} the top {len(named)} "
+                                                  f"of {len(best)} cited"))
+        else:
+            leaders = ", ".join(f"{e} ({best[e]:g})" for e in top)
+            out.append(Finding(claim, "mismatch", f"'{sup['phrase']}' names {', '.join(sorted(named))}, but the "
+                                                  f"{'largest' if sup['extreme'] == 'max' else 'smallest'} cited "
+                                                  f"values are {leaders}"))
+    return out
+
+
 def _wording_findings(lines: list[str], evidence: dict[str, list[EvidenceValue]],
                       outputs: dict[str, dict] | None = None) -> list[Finding]:
     """Level comparisons ("fell to A from B"), spread or basis moves stated in words, and
@@ -437,6 +481,7 @@ def _wording_findings(lines: list[str], evidence: dict[str, list[EvidenceValue]]
         cited = [item for eid in citations(line) if eid in evidence for item in evidence[eid]]
         if outputs:
             out.extend(_mixed_basis(line, [outputs[eid] for eid in citations(line) if eid in outputs]))
+        out.extend(_superlatives(line, cited))
         for problem in wording.level_conflicts(line):
             out.append(Finding(Claim(line, cited_evidence=citations(line), kind="direction"), "mismatch", problem))
         for phrase, kind, direction in wording.move_phrases(line):
