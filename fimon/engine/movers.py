@@ -23,8 +23,10 @@ def issuer_key(name: str) -> str:
     s = re.sub(r"\([^)]*(\)|$)", " ", s)
     s = _NOISE.sub(" ", s)
     toks = s.replace(",", " ").split()
-    while len(toks) > 1 and (toks[-1].strip(".") in _LEGAL or toks[-1] == "&"):
+    while len(toks) > 1 and (toks[-1].strip(".") in _LEGAL or toks[-1] in ("&", "AND")):
         toks.pop()
+    if len(toks) > 1 and toks[0] == "THE":
+        toks.pop(0)
     return " ".join(toks)
 
 

@@ -1,0 +1,46 @@
+issuer_key,cik,ticker,sec_title,relationship,financial,verified,note
+JPMORGAN CHASE,19617,JPM,JPMORGAN CHASE & CO,same entity,true,2026-12-13,
+GOLDMAN SACHS,886982,GS,GOLDMAN SACHS GROUP INC,same entity,true,2026-12-13,
+MORGAN STANLEY,895421,MS,MORGAN STANLEY,same entity,true,2026-12-13,
+BANK OF AMERICA,70858,BAC,BANK OF AMERICA CORP /DE/,same entity,true,2026-12-13,
+AMAZON.COM,1018724,AMZN,AMAZON COM INC,same entity,false,2026-12-13,
+META PLATFORMS,1326801,META,"Meta Platforms, Inc.",same entity,false,2026-12-13,
+ORACLE,1341439,ORCL,ORACLE CORP,same entity,false,2026-12-13,
+WELLS FARGO,72971,WFC,WELLS FARGO & COMPANY/MN,same entity,true,2026-12-13,
+AT&T,732717,T,AT&T INC.,same entity,false,2026-12-13,
+CITIGROUP,831001,C,CITIGROUP INC,same entity,true,2026-12-13,
+ALPHABET,1652044,GOOGL,Alphabet Inc.,same entity,false,2026-12-13,
+VERIZON COMMUNICATIONS,732712,VZ,VERIZON COMMUNICATIONS INC,same entity,false,2026-12-13,
+HSBC,1089113,HSBC,HSBC HOLDINGS PLC,same entity,true,2026-12-13,IFRS filer (no us-gaap facts)
+UNITEDHEALTH,731766,UNH,UNITEDHEALTH GROUP INC,same entity,false,2026-12-13,iShares sector is Insurance (managed care); EBITDA-based ratios still applied
+ABBVIE,1551152,ABBV,AbbVie Inc.,same entity,false,2026-12-13,
+COMCAST,1166691,CMCSA,COMCAST CORP,same entity,false,2026-12-13,
+T-MOBILE USA,1283699,TMUS,"T-Mobile US, Inc.",parent,false,2026-12-13,bond issuer is a subsidiary; parent's consolidated financials used
+BROADCOM,1730168,AVGO,Broadcom Inc.,same entity,false,2026-12-13,
+APPLE,320193,AAPL,Apple Inc.,same entity,false,2026-12-13,
+MICROSOFT,789019,MSFT,MICROSOFT CORP,same entity,false,2026-12-13,
+HCA,860730,HCA,"HCA Healthcare, Inc.",parent,false,2026-12-13,LQD name is HCA INC; parent HCA Healthcare's consolidated financials used
+CVS HEALTH,64803,CVS,CVS HEALTH Corp,same entity,false,2026-12-13,
+AMGEN,318154,AMGN,AMGEN INC,same entity,false,2026-12-13,
+MERCK,310158,MRK,"Merck & Co., Inc.",same entity,false,2026-12-13,
+INTEL,50863,INTC,INTEL CORP,same entity,false,2026-12-13,
+ELI LILLY,59478,LLY,ELI LILLY & Co,same entity,false,2026-12-13,
+MITSUBISHI UFJ FINANCIAL,67088,MUFG,MITSUBISHI UFJ FINANCIAL GROUP INC,same entity,true,2026-12-13,foreign filer
+BARCLAYS,312069,BCS,BARCLAYS PLC,same entity,true,2026-12-13,foreign filer
+BOEING,12927,BA,BOEING CO,same entity,false,2026-12-13,
+HOME DEPOT,354950,HD,"HOME DEPOT, INC.",same entity,false,2026-12-13,
+PHILIP MORRIS INTERNATIONAL,1413329,PM,Philip Morris International Inc.,same entity,false,2026-12-13,
+PACIFIC GAS AND ELECTRIC,1004980,PCG,PG&E Corp,parent,false,2026-12-13,utility (CIK 75488) files a combined 10-K with its parent; companyfacts for both return PG&E Corp data
+CHARTER COMMUNICATIONS OPERATING L,1091667,CHTR,"CHARTER COMMUNICATIONS, INC. /MO/",parent,false,2026-12-13,bond issuer is an operating subsidiary; parent's consolidated financials used
+NOVARTIS CAPITAL,1114448,NVS,NOVARTIS AG,parent,false,2026-12-13,finance subsidiary; parent is an IFRS filer (no us-gaap facts)
+PARAMOUNT SKYDANCE,,,,unmapped,false,2026-12-13,"not confirmed: candidate Skydance Corp (CIK 2041610, SKYD) but the SEC title differs and its filings split the year at a merger (2025-08-06)"
+SPACE EXPLORATION TECHNOLOGIES COR,1181412,SPCX,SPACE EXPLORATION TECHNOLOGIES CORP,same entity,false,2026-12-13,
+CIGNA,1739940,CI,Cigna Group,same entity,false,2026-12-13,
+BRISTOL-MYERS SQUIBB,14272,BMY,BRISTOL MYERS SQUIBB CO,same entity,false,2026-12-13,
+ENTERPRISE PRODUCTS OPERATING,1061219,EPD,ENTERPRISE PRODUCTS PARTNERS L.P.,parent,false,2026-12-13,bond issuer is the operating subsidiary; parent partnership's consolidated financials used
+NVIDIA,1045810,NVDA,NVIDIA CORP,same entity,false,2026-12-13,
+FORD MOTOR CREDIT,38009,,Ford Motor Credit Company LLC,same entity,true,2026-12-13,captive finance company (iShares sector Consumer Cyclical); files its own 10-K; not in SEC ticker list
+SALESFORCE,1108524,CRM,"Salesforce, Inc.",same entity,false,2026-12-13,
+ELEVANCE HEALTH,1156039,ELV,"Elevance Health, Inc.",same entity,false,2026-12-13,
+BAT CAPITAL,1303523,BTI,British American Tobacco p.l.c.,parent,false,2026-12-13,finance subsidiary; parent reports under IFRS
+ENERGY TRANSFER,1276187,ET,Energy Transfer LP,same entity,false,2026-12-13,

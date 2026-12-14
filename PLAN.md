@@ -33,10 +33,10 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 
 ## Phase 2: Credit fundamentals  (SHOULD, ~2h)
 
-- [ ] **2.1 Issuer to ticker mapping.** LQD names (e.g. "META PLATFORMS INC", "BANK OF AMERICA CORP MTN") to SEC CIKs via `company_tickers.json`, using fuzzy title matching plus a hand-checked override map in `fimon/credit/issuer_map.csv` for the top 40 issuers by weight. Unmapped issuers are reported, not guessed.
-- [ ] **2.2 Fundamentals** in `fimon/credit/fundamentals.py`: from 10-K FY values (and the latest 10-Q where useful), compute total debt, EBITDA (operating income + D&A), debt/EBITDA, interest coverage (EBIT / interest expense), net debt, and the change vs the prior year. Use the `XBRL_TAGS` fallbacks. Each metric carries `{value, tag_used, fiscal_period, filed, accession}` for provenance, or `"not available"`.
-- [ ] **2.3 Flags.** Watchlist if debt/EBITDA > 4x, coverage < 3x, or leverage up more than 1x year over year. Banks are excluded from leverage ratios (they need different metrics); say so in the output.
-- [ ] Accept: works for the top 20 non-bank issuers, provenance is present on every number, and there's a test on a cached companyfacts JSON.
+- [x] **2.1 Issuer to ticker mapping.** LQD names (e.g. "META PLATFORMS INC", "BANK OF AMERICA CORP MTN") to SEC CIKs via `company_tickers.json`, using fuzzy title matching plus a hand-checked override map in `fimon/credit/issuer_map.csv` for the top 40 issuers by weight. Unmapped issuers are reported, not guessed.
+- [x] **2.2 Fundamentals** in `fimon/credit/fundamentals.py`: from 10-K FY values (and the latest 10-Q where useful), compute total debt, EBITDA (operating income + D&A), debt/EBITDA, interest coverage (EBIT / interest expense), net debt, and the change vs the prior year. Use the `XBRL_TAGS` fallbacks. *(Done with 10-K values only; 10-Q not used yet, noted in README limitations.)* Each metric carries `{value, tag_used, fiscal_period, filed, accession}` for provenance, or `"not available"`.
+- [x] **2.3 Flags.** Watchlist if debt/EBITDA > 4x, coverage < 3x, or leverage up more than 1x year over year. Banks are excluded from leverage ratios (they need different metrics); say so in the output.
+- [x] Accept: works for the top 20 non-bank issuers, provenance is present on every number, and there's a test on a cached companyfacts JSON.
 
 ---
 

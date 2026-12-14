@@ -16,6 +16,9 @@ from tests.test_engine import PAR
     ("HSBC HOLDINGS PLC FXD-TO-FLT MTN", "HSBC"),
     ("CHENIERE ENERGY INC 144A", "CHENIERE ENERGY"),
     ("AMAZON.COM INC", "AMAZON.COM"),
+    ("ELI LILLY AND COMPANY", "ELI LILLY"),
+    ("THE CIGNA GROUP", "CIGNA"),
+    ("THE WALT DISNEY COMPANY", "WALT DISNEY"),
 ])
 def test_issuer_key(raw, key):
     assert issuer_key(raw) == key

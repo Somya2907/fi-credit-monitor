@@ -265,24 +265,58 @@ SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_FACTS = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 
 
+def sec_company_tickers() -> list[dict]:
+    """SEC's ticker list: [{"cik", "ticker", "title"}], one row per ticker (a CIK can
+    have several, e.g. preferred shares). Cached for 7 days under data/raw/sec/."""
+    cache = RAW / "sec" / "company_tickers.json"
+    if cache.exists() and time.time() - cache.stat().st_mtime < 7 * 86400:
+        raw = json.loads(cache.read_text())
+    else:
+        r = _get(SEC_TICKERS, ua=SEC_UA)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(r.content)
+        raw = r.json()
+    return [{"cik": int(v["cik_str"]), "ticker": v["ticker"].upper(), "title": v["title"]}
+            for v in raw.values()]
+
+
 def sec_ticker_map() -> dict[str, int]:
-    r = _get(SEC_TICKERS, ua=SEC_UA)
-    return {v["ticker"].upper(): int(v["cik_str"]) for v in r.json().values()}
+    return {r["ticker"]: r["cik"] for r in sec_company_tickers()}
 
 
-# Issuers change XBRL tags over time (e.g. Apple stopped tagging InterestExpense
-# after FY2023), so each concept has an ordered list of fallbacks. Day 2's credit
-# layer must report "not available" rather than guess when none is present.
+# XBRL tags by role. Issuers change tags over time (Apple stopped tagging
+# InterestExpense after FY2023) and use different ones for the same concept, so
+# each role has an ordered list of fallbacks. fimon/credit/fundamentals.py combines
+# them (e.g. total debt = noncurrent + current) and reports "not available" rather
+# than guessing when none is present for the fiscal year in question.
+# Tag usage was surveyed on the top LQD issuers' latest 10-Ks (Dec 2026).
 XBRL_TAGS = {
-    "interest_expense": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt",
-                         "InterestPaidNet"],
+    "operating_income": ["OperatingIncomeLoss"],
+    # EBIT fallback when no operating income is reported (common in pharma):
+    # pre-tax income + interest expense
+    "pretax_income": ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+                      "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"],
+    "interest_expense": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"],
+    # cash interest paid: a different concept, used only as a labelled proxy
+    "interest_paid_proxy": ["InterestPaidNet", "InterestPaid"],
     "d_and_a": ["DepreciationDepletionAndAmortization", "DepreciationAndAmortization",
                 "DepreciationAmortizationAndAccretionNet"],
-    "operating_income": ["OperatingIncomeLoss"],
-    "lt_debt": ["LongTermDebtNoncurrent", "LongTermDebt"],
-    "st_debt": ["LongTermDebtCurrent", "DebtCurrent", "CommercialPaper", "ShortTermBorrowings"],
+    # D&A fallback: depreciation + amortization of intangibles
+    "depreciation": ["Depreciation"],
+    "amortization": ["AmortizationOfIntangibleAssets"],
+    # Debt: an explicit total if tagged, else noncurrent + current
+    "total_debt": ["DebtLongtermAndShorttermCombinedAmount"],
+    "debt_noncurrent": ["LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"],
+    "debt_current_total": ["DebtCurrent"],
+    "ltd_current": ["LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent"],
+    "short_term_borrowings": ["ShortTermBorrowings"],
+    "commercial_paper": ["CommercialPaper"],
+    "other_short_term_borrowings": ["OtherShortTermBorrowings"],
+    "ltd_incl_current": ["LongTermDebt"],          # used as a fallback and a cross-check
     "cash": ["CashAndCashEquivalentsAtCarryingValue",
              "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"],
+    # anchors that define a fiscal year (any full-year 10-K period)
+    "fy_anchor": ["NetIncomeLoss", "ProfitLoss", "OperatingIncomeLoss", "Revenues"],
 }
 
 

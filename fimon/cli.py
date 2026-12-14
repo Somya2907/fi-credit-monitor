@@ -6,6 +6,7 @@
     python -m fimon.cli fundcheck [--date YYYY-MM-DD]  # LQD-level duration/OAS vs published
     python -m fimon.cli risk     [--date YYYY-MM-DD]   # portfolio risk, scenarios, hedge
     python -m fimon.cli changes [--from D0 --to D1]    # P&L attribution, movers, relative value
+    python -m fimon.cli credit [--date D] [--top 40]    # issuer -> SEC mapping, fundamentals, watchlist
     python -m fimon.cli all                            # fetch + validate + risk
     python -m fimon.cli fetch --date 2026-12-10        # backfill a past business day
 
@@ -283,9 +284,90 @@ def run_changes(d0: date, d1: date, allocation=DEFAULT_ALLOCATION, n: int = 10) 
     return report
 
 
+# --------------------------------------------------------------------------- credit
+def run_credit(day: date, top_n: int = 40) -> dict:
+    """Map LQD issuers to SEC filers, then fundamentals and watchlist flags for the
+    top_n issuers by weight. Writes reports/<day>/credit.json and issuer_map.csv."""
+    from .credit.fundamentals import credit_flags, issuer_fundamentals
+    from .credit.issuers import coverage, issuer_table, map_issuers
+    from .engine.movers import issuer_key
+
+    lqd = pd.read_csv(SNAP / day.isoformat() / "holdings_LQD.csv", dtype={"cusip": str})
+    mapped = map_issuers(issuer_table(lqd), sources.sec_company_tickers())
+    spreads = {}
+    ba = REPORTS / day.isoformat() / "bond_analytics.csv"
+    if ba.exists():   # issuer spread context from the risk run (MV-weighted z-spread)
+        b = pd.read_csv(ba)
+        b = b[(b.asset_type == "corporate") & b.error.isna()].assign(issuer=lambda d: d.name.map(issuer_key))
+        spreads = b.groupby("issuer").apply(
+            lambda g: float(np.average(g.z_spread_bp, weights=g.market_value)), include_groups=False).to_dict()
+
+    issuers = []
+    for r in mapped.head(top_n).itertuples():
+        rec = {"issuer": r.issuer, "weight_pct": float(r.weight_pct), "n_bonds": int(r.n_bonds),
+               "sector": r.sector, "z_spread_bp": spreads.get(r.issuer),
+               "cik": None if pd.isna(r.cik) else int(r.cik), "ticker": r.ticker,
+               "sec_title": r.sec_title, "mapping": r.method, "relationship": r.relationship,
+               "financial": bool(r.financial), "note": r.note}
+        if pd.isna(r.cik):
+            rec |= {"fundamentals": {"status": "not available: issuer not mapped to an SEC filer"},
+                    "flags": {"watchlist": None, "reasons": [], "status": "not available: unmapped"}}
+        elif r.financial:
+            rec |= {"fundamentals": {"status": "not computed: financial issuer"},
+                    "flags": credit_flags({}, financial=True)}
+        else:
+            try:
+                f = issuer_fundamentals(sources.sec_company_facts(int(r.cik)))
+            except Exception as e:      # network / SEC errors: report, never guess
+                f = {"status": f"not available: download failed ({e})"}
+            rec |= {"fundamentals": f, "flags": credit_flags(f, financial=False)}
+        issuers.append(rec)
+
+    nonfin = [i for i in issuers if not i["financial"]]
+    report = {
+        "as_of": day.isoformat(), "top_n": top_n, "mapping_coverage": coverage(mapped, top_n),
+        "rules": {"watchlist": "debt/EBITDA > 4x, or EBIT/interest < 3x, or debt/EBITDA up > 1x YoY",
+                  "financials": "banks, brokers and finance companies are excluded from leverage "
+                                "ratios: debt funds their balance sheet, so EBITDA-based ratios "
+                                "are not meaningful"},
+        "summary": {
+            "n_non_financial": len(nonfin),
+            "n_fundamentals_ok": sum(i["fundamentals"].get("status") == "ok" for i in nonfin),
+            "top20_non_financial_ok": sum(i["fundamentals"].get("status") == "ok" for i in nonfin[:20]),
+            "watchlist": [i["issuer"] for i in issuers if i["flags"]["watchlist"]],
+            "not_available": {i["issuer"]: i["fundamentals"].get("status") for i in nonfin
+                              if i["fundamentals"].get("status") != "ok"},
+        },
+        "issuers": issuers,
+    }
+    out = REPORTS / day.isoformat()
+    out.mkdir(parents=True, exist_ok=True)
+    mapped.to_csv(out / "issuer_map.csv", index=False)
+    (out / "credit.json").write_text(json.dumps(report, indent=1, default=str))
+
+    c, s = report["mapping_coverage"], report["summary"]
+    print(f"\nCredit {day}: {c['n_issuers']} LQD issuers, {c['weight_pct_mapped']}% of weight mapped "
+          f"({c['weight_pct_by_method']})")
+    print(f"  Top {top_n}: {s['n_non_financial']} non-financial, fundamentals ok for "
+          f"{s['n_fundamentals_ok']} (top 20: {s['top20_non_financial_ok']}/20)")
+    for i in issuers:
+        if i["flags"]["watchlist"]:
+            m = i["fundamentals"]["metrics"]
+            lev, cov = m["debt_to_ebitda"]["value"], m["interest_coverage"]["value"]
+            fmt = lambda v: f"{v:.2f}x" if isinstance(v, float) else str(v)
+            proxy = " (proxy)" if m["interest_expense"].get("basis", "").startswith("cash interest paid") else ""
+            print(f"  WATCH {i['issuer'][:32]:32s} debt/EBITDA {fmt(lev):>14s} | coverage "
+                  f"{fmt(cov) + proxy:>14s} | "
+                  + "; ".join(r["rule"] for r in i["flags"]["reasons"]))
+    for k, v in s["not_available"].items():
+        print(f"  n/a   {k:32s} {v}")
+    return report
+
+
 def main():
     ap = argparse.ArgumentParser(prog="fimon")
-    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "all"])
+    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "all"])
+    ap.add_argument("--top", type=int, default=40, help="credit: number of issuers by weight")
     ap.add_argument("--date", type=date.fromisoformat)
     ap.add_argument("--from", dest="d_from", type=date.fromisoformat, help="changes: start snapshot")
     ap.add_argument("--to", dest="d_to", type=date.fromisoformat, help="changes: end snapshot")
@@ -298,6 +380,9 @@ def main():
         if d0 is None:
             raise SystemExit(f"No snapshot before {d1}. Backfill one: python -m fimon.cli fetch --date ...")
         run_changes(d0, d1)
+        return
+    if a.cmd == "credit":
+        run_credit(a.date or latest_snapshot(), a.top)
         return
     if a.cmd in ("fetch", "all"):
         day = fetch(a.lqd, a.govt, a.date)
@@ -313,6 +398,8 @@ def main():
         run_risk(day)
     if a.cmd == "all" and previous_snapshot(day):
         run_changes(previous_snapshot(day), day)
+    if a.cmd == "all":
+        run_credit(day, a.top)    # SEC data cached 7 days: fundamentals change quarterly
 
 
 if __name__ == "__main__":

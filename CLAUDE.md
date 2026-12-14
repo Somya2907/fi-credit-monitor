@@ -10,11 +10,12 @@ The task plan is in **PLAN.md**. Work through it in order, and tick the checkbox
 ## Commands
 ```bash
 source .venv/bin/activate
-pytest -q                               # must stay green (41 tests after Phase 1)
-python -m fimon.cli all                 # fetch -> validate -> fundcheck -> risk for today
+pytest -q                               # must stay green (58 tests after Phase 2)
+python -m fimon.cli all                 # fetch -> validate -> fundcheck -> risk -> changes -> credit for today
 python -m fimon.cli fetch --date YYYY-MM-DD          # backfill a past business day (historical endpoint)
 python -m fimon.cli fundcheck [--date YYYY-MM-DD]    # LQD duration/OAS vs published fund analytics
 python -m fimon.cli changes [--from D0 --to D1]      # attribution, movers, relative value (also run by `all`)
+python -m fimon.cli credit [--date D --top 40]       # issuer -> SEC CIK map, 10-K fundamentals, watchlist (also run by `all`)
 python -m fimon.cli fetch --lqd <csv> --govt <csv>   # if iShares blocks scripted download
 python -m fimon.cli validate|risk [--date YYYY-MM-DD]
 ```
@@ -30,7 +31,10 @@ fimon/engine/movers.py  spread movers by issuer/sector, curve change, issuer_key
 fimon/engine/relval.py  robust spread-vs-ln(duration) fit, cheap/rich flags by sector or issuer curve
 fimon/portfolio.py      holdings -> BondSpecs, coupon snapping, model portfolio ($600mm GOVT + $400mm LQD)
 fimon/validate.py       engine vs iShares-published YTM/mod duration, mismatch classifier, fund-level check
-fimon/cli.py            fetch / validate / risk / all
+fimon/credit/issuers.py      LQD issuer -> SEC CIK: hand-checked overrides, then exact/fuzzy title match
+fimon/credit/issuer_map.csv  hand-checked overrides for the top 40 issuers (relationship, financial, verified date)
+fimon/credit/fundamentals.py 10-K XBRL metrics with provenance, YoY changes, watchlist flags
+fimon/cli.py            fetch / validate / fundcheck / risk / changes / credit / all
 data/snapshots/<date>/  inputs per day (git-ignored)
 reports/<date>/         outputs per day (git-ignored)
 data/sample/            186-bond real sample for offline work (git-ignored)
@@ -63,13 +67,18 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **QuantLib 1.4x API:** `ql.BondFunctions.bondYield(bond, ql.BondPrice(px, ql.BondPrice.Clean), dc, comp, freq)`; price from yield is `bond.dirtyPrice(y, dc, comp, freq)`.
 - **FRED** `fredgraph.csv?id=SERIES` returns columns `observation_date,SERIES`. ICE series only have about 3 years of history.
 - **SEC XBRL tags change over time:** Apple stopped tagging `InterestExpense` after FY2023. Use the `XBRL_TAGS` fallbacks in `sources.py`, and report "not available" instead of estimating. SEC requires a User-Agent with a contact email (`SEC_USER_AGENT` in `.env`) and allows at most 10 requests per second.
+- **SEC companyfacts serves standard taxonomies only.** Company-specific tags are missing (PG&E's D&A), IFRS filers have no `us-gaap` block (Novartis). Report "not available".
+- **Full-year 10-K values:** pick facts with `form` 10-K and a ~1-year duration, match by period end date, latest `filed` wins (restatements). Don't fall back to an older year when a tag stops (Apple interest).
+- **Prior-year EBITDA can be negative** (Boeing, Intel 2024): leverage is "not meaningful" and the YoY change is not available. Don't flag it as a leverage jump.
+- **Name matching traps:** SEC titles include ADR/fund vehicles ("Citibank,N.A./ADR"), so `_VEHICLE` excludes them. Bond issuers are often finance subsidiaries; the override file records `relationship` (same entity / parent). Fuzzy matches below 0.92 are left unmapped.
 - **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
 
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)
 - Validation: 87.8% match (Treasuries 100%, corporates 86.9%), with matched MAE of 0.33bp YTM and 0.0035y duration. 11.7% explained (365 call-1y, 31 stale price, 5 long first coupon, 2 option flag), 0.5% unexplained (18 bonds).
 - LQD fund check (2026-12-10): reconstructed effective duration 7.588 vs published 7.589; z-spread 104.6bp vs OAS 100.8bp.
 - Risk: MV $1,010mm, yield 5.35%, mod duration 6.45, DV01 $651k (full reval $656k), CS01 $313k. +100bp gives −$61.6mm; −100bp gives +$70.1mm.
-- Changes 12-10 → 12-11 (3,440 bonds): total +$1.088mm = roll +0.443 / curve +2.909 / basis −1.558 / spread −0.706; max |residual| $0.002 per bond. Corporate spreads +2.3bp net of basis (+4.5bp vs CMT).
+- Changes 12-10 → 12-11 (3,440 bonds): total +$1.088mm = roll +0.443 / curve +2.909 / basis −1.558 / spread −0.706; max |residual| $0.002 per bond. Corporate spreads +2.3bp net of basis (+4.5bp vs CMT). RV: 258 cheap / 68 rich vs sector, 50 / 97 vs issuer curve.
+- Credit: 528 issuers, 80.2% of weight mapped (override 47.89%, auto-exact 30.78%, auto-fuzzy 1.53%). Top 40: 31 non-financial, 28 ok, top 20 non-financial 20/20. Watchlist: Oracle, UnitedHealth, CVS, Intel, Boeing, PG&E, Charter. 1,632 numbers, all with provenance.
 
 ## Sample-run reference numbers (186 bonds, 2026-12-11; before the T+0 fix)
 - Validation: 89.8% match (Treasuries 98.2%, corporates 86.0%), with matched MAE of 0.35bp YTM and 0.007y duration. 8.6% explained, 1.6% unexplained.

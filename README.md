@@ -107,9 +107,48 @@ Full-revaluation DV01 is $655,630, 0.65% above the analytic (yield-based) $651,4
 
 The same command reports spread movers by issuer and sector, and relative value. For movers, each group counts bonds whose published analytics had a pricing-time issue in validation: 4 of 4 Woodside and 7 of 8 Nomura bonds among the "tightest" issuers, for example. Relative value fits z-spread against ln(duration) with a robust (Huber) regression, in two ways:
 - **vs sector:** 258 cheap / 68 rich. Without ratings in the data, these flags mostly pick out credit quality.
-- **vs the issuer's own curve:** 50 cheap / 98 rich, for issuers with at least 5 bonds. Credit quality is held fixed here, so flags point at the bond itself.
+- **vs the issuer's own curve:** 50 cheap / 97 rich, for issuers with at least 5 bonds. Credit quality is held fixed here, so flags point at the bond itself.
 
 Outputs: `reports/<date>/changes.json`, `attribution.csv`, `relative_value.csv`.
+
+### Credit fundamentals (11 Dec 2026 holdings)
+
+`python -m fimon.cli credit` maps LQD issuers to SEC filers and computes leverage and coverage from 10-K XBRL data, for the 40 largest issuers by weight.
+
+**Mapping.** All 528 LQD issuers are matched against SEC's `company_tickers.json` by normalised name. The 40 largest have a hand-checked override in `fimon/credit/issuer_map.csv` that records the CIK, whether the bond issuer is the filer itself or a subsidiary of it (e.g. T-Mobile USA → T-Mobile US, Charter Operating → Charter Communications), and the date it was checked. Results by share of LQD weight:
+
+| Method | Weight |
+|---|---:|
+| Hand-checked override | 47.89% |
+| Automatic exact name match (unchecked) | 30.78% |
+| Automatic fuzzy match ≥ 0.92 (unchecked) | 1.53% |
+| Not mapped | 18.53% |
+
+Unmapped issuers are listed, not guessed. In the top 40 only Paramount Skydance is unmapped: the candidate filer (Skydance Corp) has a different SEC title and its filings split the year at the merger.
+
+**Metrics** (latest full fiscal year from the 10-K, plus the prior year): total debt, EBITDA (operating income + D&A), debt/EBITDA, EBIT/interest, net debt and year-over-year changes. Each value records the XBRL tag used, the fiscal period, the filing date and the accession number. Ratios and changes name the metrics they're derived from. When the tags aren't there, the value is "not available", never estimated. Banks, brokers and finance companies (9 of the top 40) are excluded from these ratios, because debt funds their balance sheet.
+
+**Acceptance:** fundamentals for **20 of the top 20** non-financial issuers, and 28 of the 31 in the top 40. All 1,632 numbers in `credit.json` trace to a filing or to sourced inputs. Tests check this on a cached Merck companyfacts file and on synthetic edge cases; the full report was checked with the same walk.
+
+**Watchlist** (debt/EBITDA > 4x, EBIT/interest < 3x, or debt/EBITDA up more than 1x year over year):
+
+| Issuer | LQD weight | FY end | Debt / EBITDA | YoY change | EBIT / interest | z-spread | Rules hit |
+|---|---:|---|---:|---:|---:|---:|---|
+| Oracle | 2.03% | 2026-05-31 | 4.33x | +0.45x | 4.48x | 373bp | debt/EBITDA > 4x |
+| UnitedHealth | 1.24% | 2025-12-31 | 3.33x | +1.24x | 4.74x | 90bp | up > 1x YoY |
+| CVS Health | 0.86% | 2025-12-31 | 6.97x | +1.75x | 1.49x | 105bp | all three |
+| Intel | 0.75% | 2025-12-27 | 4.91x | n/a¹ | −2.03x | 170bp | > 4x; < 3x |
+| Boeing | 0.69% | 2025-12-31 | 8.68x | n/a¹ | 1.63x² | 108bp | > 4x; < 3x |
+| PG&E | 0.64% | 2025-12-31 | n/a³ | n/a³ | 1.57x | 133bp | < 3x |
+| Charter Communications | 0.61% | 2025-12-31 | 4.43x | +0.08x | 2.59x² | 247bp | > 4x; < 3x |
+
+¹ Prior-year EBITDA was negative, so prior leverage is "not meaningful". ² Cash interest paid, used as a proxy because the issuer doesn't tag interest expense; labelled as such in the output. ³ PG&E reports D&A under a company-specific tag, which SEC companyfacts doesn't serve.
+
+Not available in the top 40: Novartis (files under IFRS), Paramount Skydance (not mapped) and SpaceX (no full-year 10-K yet). Apple is partial: it stopped tagging interest expense after FY2023.
+
+The watchlist is a screen on reported numbers, not a credit opinion. The z-spread column puts it next to market pricing: the same flags come with spreads from 90bp (UnitedHealth) to 373bp (Oracle).
+
+Outputs: `reports/<date>/credit.json`, `issuer_map.csv`.
 
 ---
 
@@ -121,7 +160,7 @@ Outputs: `reports/<date>/changes.json`, `attribution.csv`, `relative_value.csv`.
 | iShares LQD and GOVT holdings (`latest-holdings.csv`; past dates via BlackRock's `get-fund-document` endpoint) | Portfolio, and the validation benchmark | Personal, non-commercial use only: **downloaded at run time, never committed**. The historical endpoint returns the same CSV, identical to the latest file for the same date (checked 11 Dec 2026) |
 | FRED: ICE BofA US Corporate OAS by rating | Market context | ICE limits FRED history to 3 years. FRED drops spoofed-browser User-Agents, so the loader uses the stock `python-requests` one |
 | iShares fund page (LQD) | Fund-level effective duration and OAS for the fund-level check | Latest values only, dated one business day behind holdings |
-| SEC EDGAR XBRL companyfacts | Issuer fundamentals (Day 2) | Requires a User-Agent with a contact email |
+| SEC EDGAR XBRL companyfacts and `company_tickers.json` | Issuer fundamentals and issuer → CIK mapping | Requires a User-Agent with a contact email; cached locally (7 days), at most 10 requests per second |
 
 `data/` and `reports/` are git-ignored. The repo ships code only.
 
@@ -133,10 +172,11 @@ Outputs: `reports/<date>/changes.json`, `attribution.csv`, `relative_value.csv`.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT
-pytest -q                         # 41 tests, no network needed
-python -m fimon.cli all           # fetch today's data -> validate -> fund-level check -> risk report
+pytest -q                         # 58 tests, no network needed
+python -m fimon.cli all           # fetch -> validate -> fund-level check -> risk -> changes -> credit
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (second snapshot)
 python -m fimon.cli changes --from 2026-12-10 --to 2026-12-11   # attribution, movers, relative value
+python -m fimon.cli credit --date 2026-12-11   # issuer mapping, XBRL fundamentals, watchlist
 ```
 
 If iShares blocks the scripted download, open the fund page, click **"Download latest fund holdings CSV"** for LQD and GOVT, and run:
@@ -145,7 +185,7 @@ python -m fimon.cli fetch --lqd ~/Downloads/LQD_holdings.csv --govt ~/Downloads/
 python -m fimon.cli validate && python -m fimon.cli risk
 ```
 
-Results are written to `reports/<date>/`: `validation_summary.json`, `validation_detail.csv` (with an explanation and a diagnostic note per bond), `fund_level_check.json`, `risk_report.json` and `bond_analytics.csv`. Validation runs the stale-price check only when an earlier snapshot exists.
+Results are written to `reports/<date>/`: `validation_summary.json`, `validation_detail.csv` (with an explanation and a diagnostic note per bond), `fund_level_check.json`, `risk_report.json`, `bond_analytics.csv`, and (from `changes` and `credit`) `changes.json`, `attribution.csv`, `relative_value.csv`, `credit.json` and `issuer_map.csv`. Validation runs the stale-price check only when an earlier snapshot exists.
 
 ---
 
@@ -160,7 +200,9 @@ Results are written to `reports/<date>/`: `validation_summary.json`, `validation
 - **Vendor prices and timing.** iShares prices are third-party vendor prices. For some Asia-Pacific issuers, the published YTM reflects a different (earlier) price than the published price; see the validation results.
 - **Position sizes** in the model portfolio are an assumption; bonds, prices and weights within each fund are real.
 - **Treasury basis.** The curve is the CMT par curve, not one fitted to the Treasuries held. Attribution measures how actual Treasury prices moved relative to CMT (bucket medians by maturity) and keeps that out of credit. Static spread levels are still quoted vs CMT.
-- **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Phase 2 adds a hand-checked issuer map.
+- **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Only the top 40 issuers have a hand-checked SEC mapping. The automatic name matches (see the credit mapping table) are not checked.
+- **Credit fundamentals are annual and US GAAP only.** They come from the latest 10-K (10-Q data is not used yet), so they can be up to a year old. IFRS filers (e.g. Novartis) and company-specific XBRL tags (e.g. PG&E's D&A) give "not available". For subsidiary issuers the ratios are the parent's consolidated figures.
+- **Debt and interest definitions vary by filer.** Total debt uses the combined debt tag where it's filed, otherwise long-term plus current debt; leases are included only if the filer tags them that way. Where interest expense isn't tagged, cash interest paid is used and labelled as a proxy.
 - **Relative value has no ratings.** Sector flags mostly reflect credit quality; issuer-curve flags also catch structural differences (e.g. subordinated vs senior bank bonds) and low-coupon long bonds. Robust σ is floored at 5bp so quote noise isn't flagged. These are prompts to look, not trade signals.
 - **One-day attribution includes pricing-time noise.** For bonds whose published analytics lag their price (see validation), day-over-day spread changes partly reflect when each day's price was struck.
 
