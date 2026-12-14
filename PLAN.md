@@ -42,15 +42,17 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 
 ## Phase 3: Tools + agents  (MUST, ~3h)
 
-- [ ] **3.1 Tool layer** in `fimon/agents/tools.py`: pure functions returning JSON-serialisable dicts. Each call is appended to an **evidence ledger** (`run_id`, `tool`, `args`, `output`, `timestamp`).
+- [x] **3.1 Tool layer** in `fimon/agents/tools.py`: pure functions returning JSON-serialisable dicts. Each call is appended to an **evidence ledger** (`run_id`, `tool`, `args`, `output`, `timestamp`).
   - Core: `get_portfolio_summary`, `get_pnl_attribution`, `top_spread_movers`, `run_scenario(rate_shifts_bp, spread_shift_pct)`, `get_hedge`
   - Next: `get_relative_value(sector)`, `get_issuer_fundamentals(ticker)`, `search_filing(ticker, query)` (small RAG over one 10-Q, COULD)
-- [ ] **3.2 LangGraph graph** in `fimon/agents/graph.py`: monitor, then writer, then verifier. If the verifier finds issues, it loops back to the writer with the list of failed claims (max 2 revisions), then publishes.
+  - *Done: all except `search_filing` (COULD, first in the cut order). Added `get_curve_change` and `get_credit_watchlist` for the monitor's priorities.*
+- [x] **3.2 LangGraph graph** in `fimon/agents/graph.py`: monitor, then writer, then verifier. If the verifier finds issues, it loops back to the writer with the list of failed claims (max 2 revisions), then publishes.
   - **Monitor:** tool-calling agent that picks what matters today (biggest P&L drivers, spread movers, curve moves, watchlist issuers).
   - **Writer:** drafts the brief (~1 page). It may only state numbers present in the ledger, and it cites a ledger entry id per number, e.g. `[E12]`.
   - Model set via `.env` (`LLM_MODEL`). Temperature 0.
-- [ ] **3.3 Guards:** `recursion_limit=25`, a maximum of 12 tool calls per run, a stop if the same tool is called with the same args twice, a per-run cost cap (e.g. $0.25), and timeouts on tools and LLM calls.
+- [x] **3.3 Guards:** `recursion_limit=25`, a maximum of 12 tool calls per run, a stop if the same tool is called with the same args twice, a per-run cost cap (e.g. $0.25), and timeouts on tools and LLM calls.
 - [ ] Accept: `python -m fimon.cli brief --date D1` produces `reports/<D1>/brief.md` with ledger citations, and works end to end on real snapshots.
+  - *Status: the CLI path ran end to end on the 11 Dec snapshots with a scripted model. Waiting on a live run (needs `LLM_MODEL`, prices and an API key in `.env`).*
 
 ---
 

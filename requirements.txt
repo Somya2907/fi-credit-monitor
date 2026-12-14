@@ -4,3 +4,7 @@ numpy>=1.24
 requests>=2.31
 pytest>=7.0
 python-dotenv>=1.0
+langgraph>=1.0
+langchain-core>=1.0
+langchain-openai>=1.0       # LLM_MODEL=openai:...
+langchain-anthropic>=1.0    # LLM_MODEL=anthropic:...

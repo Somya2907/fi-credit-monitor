@@ -10,12 +10,13 @@ The task plan is in **PLAN.md**. Work through it in order, and tick the checkbox
 ## Commands
 ```bash
 source .venv/bin/activate
-pytest -q                               # must stay green (58 tests after Phase 2)
+pytest -q                               # must stay green (77 tests after Phase 3; no network or API key)
 python -m fimon.cli all                 # fetch -> validate -> fundcheck -> risk -> changes -> credit for today
 python -m fimon.cli fetch --date YYYY-MM-DD          # backfill a past business day (historical endpoint)
 python -m fimon.cli fundcheck [--date YYYY-MM-DD]    # LQD duration/OAS vs published fund analytics
 python -m fimon.cli changes [--from D0 --to D1]      # attribution, movers, relative value (also run by `all`)
 python -m fimon.cli credit [--date D --top 40]       # issuer -> SEC CIK map, 10-K fundamentals, watchlist (also run by `all`)
+python -m fimon.cli brief [--date D1 --from D0]      # agents write reports/<D1>/brief.md; needs LLM_MODEL, LLM_PRICE_*, API key
 python -m fimon.cli fetch --lqd <csv> --govt <csv>   # if iShares blocks scripted download
 python -m fimon.cli validate|risk [--date YYYY-MM-DD]
 ```
@@ -34,7 +35,13 @@ fimon/validate.py       engine vs iShares-published YTM/mod duration, mismatch c
 fimon/credit/issuers.py      LQD issuer -> SEC CIK: hand-checked overrides, then exact/fuzzy title match
 fimon/credit/issuer_map.csv  hand-checked overrides for the top 40 issuers (relationship, financial, verified date)
 fimon/credit/fundamentals.py 10-K XBRL metrics with provenance, YoY changes, watchlist flags
-fimon/cli.py            fetch / validate / fundcheck / risk / changes / credit / all
+fimon/agents/state.py   EngineState: day-1 Portfolio + day0->day1 Attribution + credit.json, built once per brief
+fimon/agents/tools.py   tools (pure fns -> JSON, unit in key names), arg schemas, Toolbox (guard, timeout, ledger)
+fimon/agents/ledger.py  EvidenceLedger (E1, E2, ...) and RunGuard (12 calls, repeat stop, cost cap)
+fimon/agents/graph.py   LangGraph: monitor <-> tools -> writer -> verify (max 2 revisions) -> publish | blocked
+fimon/agents/citecheck.py  interim verifier: each number cited and present in the cited entry (Phase 4 replaces)
+fimon/agents/llm.py     LLM_MODEL=provider:model (openai | anthropic), prices, timeouts, tracing switch
+fimon/cli.py            fetch / validate / fundcheck / risk / changes / credit / brief / all
 data/snapshots/<date>/  inputs per day (git-ignored)
 reports/<date>/         outputs per day (git-ignored)
 data/sample/            186-bond real sample for offline work (git-ignored)
@@ -71,6 +78,10 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **Full-year 10-K values:** pick facts with `form` 10-K and a ~1-year duration, match by period end date, latest `filed` wins (restatements). Don't fall back to an older year when a tag stops (Apple interest).
 - **Prior-year EBITDA can be negative** (Boeing, Intel 2024): leverage is "not meaningful" and the YoY change is not available. Don't flag it as a leverage jump.
 - **Name matching traps:** SEC titles include ADR/fund vehicles ("Citibank,N.A./ADR"), so `_VEHICLE` excludes them. Bond issuers are often finance subsidiaries; the override file records `relationship` (same entity / parent). Fuzzy matches below 0.92 are left unmapped.
+- **QuantLib's evaluation date is global.** Attribution moves it between days, so `Toolbox` pins it to the as-of date before every tool call.
+- **Tool outputs must be valid JSON** (`allow_nan=False`). pandas NaN leaks in from CSV-backed fields (e.g. missing tickers); `run_credit` writes None.
+- **langchain-core 1.x:** `message.text` is a property (calling it is deprecated). Tests set `LANGSMITH_TRACING=false` in `conftest.py`, because `.env` turns tracing on and `load_dotenv` doesn't override variables that are already set.
+- **Brief cost:** the monitor re-sends the conversation (tool outputs included) each turn, and the writer gets the whole ledger (about 16k characters for 11 calls), so keep tool outputs compact.
 - **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
 
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)

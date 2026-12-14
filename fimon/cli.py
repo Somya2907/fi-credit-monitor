@@ -7,7 +7,8 @@
     python -m fimon.cli risk     [--date YYYY-MM-DD]   # portfolio risk, scenarios, hedge
     python -m fimon.cli changes [--from D0 --to D1]    # P&L attribution, movers, relative value
     python -m fimon.cli credit [--date D] [--top 40]    # issuer -> SEC mapping, fundamentals, watchlist
-    python -m fimon.cli all                            # fetch + validate + risk
+    python -m fimon.cli brief [--date D1] [--from D0]  # agents write reports/<D1>/brief.md (needs LLM_* in .env)
+    python -m fimon.cli all                            # fetch + validate + fundcheck + risk + changes + credit
     python -m fimon.cli fetch --date 2026-12-10        # backfill a past business day
 
 Outputs: data/snapshots/<date>/ (inputs, git-ignored) and reports/<date>/ (results).
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from datetime import date
 from pathlib import Path
 
@@ -189,6 +191,21 @@ def validation_for(day: date, holdings: dict[str, pd.DataFrame]) -> pd.DataFrame
     return compare(pd.concat(holdings.values()), day)
 
 
+def pricing_flagged(*validations: pd.DataFrame) -> set[str]:
+    """CUSIPs whose published analytics showed a pricing-time issue (stale price, or a
+    diagnostic note) in any of the given validation tables."""
+    flagged = set()
+    for v in validations:
+        note = v["note"].notna() if "note" in v else False
+        flagged |= set(v.loc[v.explanation.str.contains("stale", na=False) | note, "cusip"])
+    return flagged
+
+
+def snapshot_meta(*days: date) -> dict:
+    return {d.isoformat(): json.loads((SNAP / d.isoformat() / "meta.json").read_text())
+            for d in days if (SNAP / d.isoformat() / "meta.json").exists()}
+
+
 def _bond_rows(df: pd.DataFrame, cols: list[str]) -> list[dict]:
     return [{k: (round(float(v), 2) if isinstance(v, (float, int)) and k != "id" else v)
              for k, v in r.items()} for r in df[cols].to_dict("records")]
@@ -205,20 +222,15 @@ def run_changes(d0: date, d1: date, allocation=DEFAULT_ALLOCATION, n: int = 10) 
     specs1 = apply_call_adjustments(model_portfolio(h1, allocation), v1)
 
     att = attribute(d0, specs0, c0.par, d1, specs1, c1.par)
-    # bonds whose published analytics showed a pricing-time issue on either day
-    flagged = set()
-    for v in (v0, v1):
-        note = v["note"].notna() if "note" in v else False
-        flagged |= set(v.loc[v.explanation.str.contains("stale", na=False) | note, "cusip"])
-    att.bonds["data_flag"] = np.where(att.bonds.id.isin(flagged), "pricing-time (see validation)", None)
+    att.bonds["data_flag"] = np.where(att.bonds.id.isin(pricing_flagged(v0, v1)),
+                                      "pricing-time (see validation)", None)
     b = att.bonds[att.bonds.error.isna()]
     port1 = Portfolio(d1, specs1, c1)
     unexplained = set(v1.loc[v1.explanation == "unexplained", "cusip"])
     rv = relative_value(port1.bonds[port1.bonds.error.isna()], exclude_ids=unexplained)
     rv_iss = relative_value(port1.bonds[port1.bonds.error.isna()], exclude_ids=unexplained, by="issuer")
 
-    meta = {d.isoformat(): json.loads((SNAP / d.isoformat() / "meta.json").read_text())
-            for d in (d0, d1) if (SNAP / d.isoformat() / "meta.json").exists()}
+    meta = snapshot_meta(d0, d1)
     warnings = [f"{d}: curve dated {m['curve_date']}, holdings {m['holdings_as_of']}"
                 for d, m in meta.items() if m.get("curve_date") != m.get("holdings_as_of")]
     comp = ["total", *att.COMPONENTS]
@@ -285,6 +297,10 @@ def run_changes(d0: date, d1: date, allocation=DEFAULT_ALLOCATION, n: int = 10) 
 
 
 # --------------------------------------------------------------------------- credit
+def _str_or_none(v):
+    return v if isinstance(v, str) and v else None
+
+
 def run_credit(day: date, top_n: int = 40) -> dict:
     """Map LQD issuers to SEC filers, then fundamentals and watchlist flags for the
     top_n issuers by weight. Writes reports/<day>/credit.json and issuer_map.csv."""
@@ -306,9 +322,10 @@ def run_credit(day: date, top_n: int = 40) -> dict:
     for r in mapped.head(top_n).itertuples():
         rec = {"issuer": r.issuer, "weight_pct": float(r.weight_pct), "n_bonds": int(r.n_bonds),
                "sector": r.sector, "z_spread_bp": spreads.get(r.issuer),
-               "cik": None if pd.isna(r.cik) else int(r.cik), "ticker": r.ticker,
-               "sec_title": r.sec_title, "mapping": r.method, "relationship": r.relationship,
-               "financial": bool(r.financial), "note": r.note}
+               "cik": None if pd.isna(r.cik) else int(r.cik), "ticker": _str_or_none(r.ticker),
+               "sec_title": _str_or_none(r.sec_title), "mapping": r.method,
+               "relationship": _str_or_none(r.relationship), "financial": bool(r.financial),
+               "note": _str_or_none(r.note)}
         if pd.isna(r.cik):
             rec |= {"fundamentals": {"status": "not available: issuer not mapped to an SEC filer"},
                     "flags": {"watchlist": None, "reasons": [], "status": "not available: unmapped"}}
@@ -343,7 +360,7 @@ def run_credit(day: date, top_n: int = 40) -> dict:
     out = REPORTS / day.isoformat()
     out.mkdir(parents=True, exist_ok=True)
     mapped.to_csv(out / "issuer_map.csv", index=False)
-    (out / "credit.json").write_text(json.dumps(report, indent=1, default=str))
+    (out / "credit.json").write_text(json.dumps(report, indent=1, default=str, allow_nan=False))
 
     c, s = report["mapping_coverage"], report["summary"]
     print(f"\nCredit {day}: {c['n_issuers']} LQD issuers, {c['weight_pct_mapped']}% of weight mapped "
@@ -364,9 +381,71 @@ def run_credit(day: date, top_n: int = 40) -> dict:
     return report
 
 
+# --------------------------------------------------------------------------- brief
+def run_brief(day: date, prev: date | None = None, model=None) -> dict:
+    """Agents write the daily brief from tool outputs only. Writes reports/<day>/:
+    brief.md (if it passes verification) or brief_blocked.md, ledger.jsonl and brief_run.json."""
+    from .agents.graph import generate_brief
+    from .agents.ledger import EvidenceLedger, RunGuard
+    from .agents.llm import LLMConfig, configure_tracing, make_chat_model
+    from .agents.state import load_state
+    from .agents.tools import Toolbox
+
+    cfg = LLMConfig.from_env()            # fails fast on missing model, key or prices
+    configure_tracing()
+    model = model or make_chat_model(cfg)
+    print(f"Brief {day}: building engine state ...")
+    t0 = time.monotonic()
+    state = load_state(day, prev)
+    build_s = time.monotonic() - t0
+    ledger = EvidenceLedger()
+    guard = RunGuard(cfg.price_in_per_mtok, cfg.price_out_per_mtok, cost_cap_usd=cfg.cost_cap_usd)
+    res = generate_brief(model, Toolbox(state, ledger, guard), guard, state.as_of, state.prev)
+
+    out = REPORTS / day.isoformat()
+    out.mkdir(parents=True, exist_ok=True)
+    ledger.save(out / "ledger.jsonl")
+    run = {"run_id": ledger.run_id, "date": day.isoformat(), "prev": state.prev.isoformat(),
+           "model": cfg.model, "engine_state_build_s": round(build_s, 1), **res}
+    (out / "brief_run.json").write_text(json.dumps(run, indent=1, default=str))
+    for stale in ("brief.md", "brief_blocked.md"):
+        (out / stale).unlink(missing_ok=True)
+    if res["draft"]:
+        name = "brief.md" if res["status"] == "published" else "brief_blocked.md"
+        (out / name).write_text(render_brief(state, ledger, res))
+    g = res["guard"]
+    print(f"  status: {res['status']} | {g['n_tool_calls']} tool calls, {res['n_evidence']} evidence entries | "
+          f"{g['tokens_in']:,} in / {g['tokens_out']:,} out tokens, ${g['cost_usd']:.4f} | "
+          f"{res['latency_s']:.0f}s | revisions {res['revisions']}")
+    for e in g["events"]:
+        print(f"  ! {e}")
+    for f in res["failures"]:
+        print(f"  x {f['problem']}: {f['sentence'][:100]}")
+    return run
+
+
+def render_brief(state, ledger, res) -> str:
+    """The writer's draft plus a header and the evidence index (written by code, not the LLM)."""
+    alloc = " + ".join(f"${v / 1e6:,.0f}mm {k}" for k, v in state.allocation.items())
+    head = [f"# Daily portfolio brief: {state.as_of}", "",
+            f"*Model portfolio of real iShares holdings ({alloc}); changes since {state.prev}. "
+            f"Every number cites an evidence entry [E#]: a tool output recorded in `ledger.jsonl` "
+            f"(run {ledger.run_id}).*", ""]
+    if res["status"] != "published":
+        head += [f"> **Not published ({res['status']}).** Failed checks are listed at the end.", ""]
+    ev = ["", "---", "", "## Evidence", ""]
+    ev += [f"- **{e['id']}** `{e['tool']}({', '.join(f'{k}={v!r}' for k, v in e['args'].items())})`"
+           for e in ledger.entries]
+    ev += ["", f"Verification: citation check (every number cites evidence that contains it); "
+               f"{res['revisions']} revision(s); status {res['status']}."]
+    if res["status"] != "published":
+        ev += ["", "Failed checks:"] + [f"- {f['problem']}: \"{f['sentence']}\"" for f in res["failures"]]
+    return "\n".join(head) + "\n" + res["draft"].strip() + "\n" + "\n".join(ev) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser(prog="fimon")
-    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "all"])
+    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "brief", "all"])
     ap.add_argument("--top", type=int, default=40, help="credit: number of issuers by weight")
     ap.add_argument("--date", type=date.fromisoformat)
     ap.add_argument("--from", dest="d_from", type=date.fromisoformat, help="changes: start snapshot")
@@ -383,6 +462,9 @@ def main():
         return
     if a.cmd == "credit":
         run_credit(a.date or latest_snapshot(), a.top)
+        return
+    if a.cmd == "brief":
+        run_brief(a.date or latest_snapshot(), a.d_from)
         return
     if a.cmd in ("fetch", "all"):
         day = fetch(a.lqd, a.govt, a.date)

@@ -150,6 +150,27 @@ The watchlist is a screen on reported numbers, not a credit opinion. The z-sprea
 
 Outputs: `reports/<date>/credit.json`, `issuer_map.csv`.
 
+### Agents: the daily brief (built and tested offline; not yet run with a live model)
+
+`python -m fimon.cli brief --date 2026-12-11` has LLM agents write a one-page brief, under one rule: **the LLM never produces a number**. It learns numbers only by calling tools, and it can state a number only by citing the tool output that contains it.
+
+```
+monitor <-> tools  ->  writer  ->  verify  ->  publish
+                          ^           |
+                          +-----------+   failed claims sent back, at most 2 revisions, else blocked
+```
+
+- **Tools** (`fimon/agents/tools.py`) are plain functions over the engine state: portfolio summary, P&L attribution, spread movers, curve change, full-revaluation scenarios (standard or custom), hedge, relative value, the credit watchlist and issuer fundamentals. They return JSON with the unit in each key name (`_usd_mm`, `_bp`, `_x`), so the writer never converts units.
+- **Evidence ledger:** each successful call becomes an entry (`E1`, `E2`, ...) with run id, tool, arguments, output and timestamp, saved as `ledger.jsonl`. The brief cites entries like `[E3]` and ends with an index of them.
+- **Monitor** decides what matters today and calls the tools. **Writer** drafts the brief from the ledger only.
+- **Verifier (interim):** every sentence with a number must cite an entry, and that entry must contain the number at the precision written. The Phase 4 verifier adds direction, entity and support checks.
+- **Guards:** at most 12 tool calls per run; the monitor stops if a tool is called twice with the same arguments; a per-run cost cap ($0.25 by default, using token prices you configure); timeouts on tools and LLM requests; LangGraph recursion limit 25.
+- **Model:** `LLM_MODEL=openai:<model>` or `anthropic:<model>` in `.env`, temperature 0. With no model, key or prices set, the command stops before doing anything.
+
+The tests drive the whole graph with a scripted model: a cited draft is published; a wrong number is caught and revised; a draft that is still wrong after 2 revisions is blocked; a repeated call stops the monitor; the cost cap aborts the run. A dry run of the CLI on the 11 Dec snapshots with a scripted model went through the same path on real tool outputs.
+
+Outputs: `reports/<date>/brief.md` (or `brief_blocked.md`), `ledger.jsonl`, `brief_run.json` (status, tool calls, tokens, cost, latency, guard events, each draft and its failures).
+
 ---
 
 ## Data sources (all free, all real)
@@ -172,11 +193,12 @@ Outputs: `reports/<date>/credit.json`, `issuer_map.csv`.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT
-pytest -q                         # 58 tests, no network needed
+pytest -q                         # 77 tests, no network or API key needed
 python -m fimon.cli all           # fetch -> validate -> fund-level check -> risk -> changes -> credit
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (second snapshot)
 python -m fimon.cli changes --from 2026-12-10 --to 2026-12-11   # attribution, movers, relative value
 python -m fimon.cli credit --date 2026-12-11   # issuer mapping, XBRL fundamentals, watchlist
+python -m fimon.cli brief --date 2026-12-11    # agents write the brief (set LLM_* and an API key in .env)
 ```
 
 If iShares blocks the scripted download, open the fund page, click **"Download latest fund holdings CSV"** for LQD and GOVT, and run:
@@ -202,6 +224,8 @@ Results are written to `reports/<date>/`: `validation_summary.json`, `validation
 - **Treasury basis.** The curve is the CMT par curve, not one fitted to the Treasuries held. Attribution measures how actual Treasury prices moved relative to CMT (bucket medians by maturity) and keeps that out of credit. Static spread levels are still quoted vs CMT.
 - **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Only the top 40 issuers have a hand-checked SEC mapping. The automatic name matches (see the credit mapping table) are not checked.
 - **Credit fundamentals are annual and US GAAP only.** They come from the latest 10-K (10-Q data is not used yet), so they can be up to a year old. IFRS filers (e.g. Novartis) and company-specific XBRL tags (e.g. PG&E's D&A) give "not available". For subsidiary issuers the ratios are the parent's consolidated figures.
+- **The brief's verifier is interim.** Until Phase 4 it checks only that each number is cited and present in the cited evidence. It doesn't yet check directions ("widened"), entities or causal claims; the writer is instructed not to make causal claims the evidence doesn't support.
+- **Tool timeouts can't kill a running computation.** Python threads can't be stopped: a timed-out tool is reported as failed, and its result is discarded when it finishes.
 - **Debt and interest definitions vary by filer.** Total debt uses the combined debt tag where it's filed, otherwise long-term plus current debt; leases are included only if the filer tags them that way. Where interest expense isn't tagged, cash interest paid is used and labelled as a proxy.
 - **Relative value has no ratings.** Sector flags mostly reflect credit quality; issuer-curve flags also catch structural differences (e.g. subordinated vs senior bank bonds) and low-coupon long bonds. Robust σ is floored at 5bp so quote noise isn't flagged. These are prompts to look, not trade signals.
 - **One-day attribution includes pricing-time noise.** For bonds whose published analytics lag their price (see validation), day-over-day spread changes partly reflect when each day's price was struck.
