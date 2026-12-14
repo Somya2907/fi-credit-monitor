@@ -10,7 +10,7 @@
 - [x] Day-over-day P&L attribution (roll / curve / Treasury basis / spread / residual), spread movers, curve change, relative value vs sector and issuer curve, `changes` CLI; curve day-count fix; 41 tests
 - [x] Credit fundamentals: LQD issuer → SEC CIK mapping (hand-checked top 40), 10-K XBRL leverage/coverage with provenance on every number, watchlist flags, `credit` CLI; 58 tests
 - [x] Agent layer with tool calls, an evidence ledger, a LangGraph monitor and writer, citation verification and a `brief` CLI. The December 11 brief published on Bedrock with cache reads in the monitor and revision.
-- [x] Claim verifier with literal anchors, structured extraction, field and unit checks, entity and direction checks, and causal entailment. Offline tests cover each failure type and block a brief after unsuccessful revisions.
+- [x] Claim verifier with literal anchors, structured extraction, field and unit checks, entity and direction checks, and causal entailment. Offline tests cover each failure type and block a brief after unsuccessful revisions. First live run (Opus 4.6) was blocked: 13 false alarms from three verifier bugs (now fixed), and the $0.25 cap stopped causal judgment. A live brief that publishes under this verifier is still outstanding.
 
 ## Day 2: what changed, why, and can we trust the AI's explanation?
 
