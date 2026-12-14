@@ -77,6 +77,11 @@ flowchart LR
   - A SQLite run log.
   - LangSmith tracing.
   - A one-slide PowerPoint summary, built only from tool outputs and verified takeaways.
+- **Dashboard** (`fimon/web/`, `python -m fimon.cli serve`): a local, read-only web view of `reports/` (standard library server, no front-end dependencies, localhost only).
+  - Tabs: overview, the AI brief, risk, day-over-day, credit, validation, and evaluation & runs.
+  - In the brief, every number the verifier checked is underlined. Clicking one shows the extracted claim, its verdict and the source value; clicking an `E#` citation shows the tool call and its recorded output.
+  - The credit tab shows each 10-K number with its XBRL tag, filing date and an EDGAR link.
+  - The page computes nothing new: it formats files the engine and the verifier already wrote.
 
 Full-universe output (3,442 bonds, 11 Dec 2026):
 ```
@@ -155,12 +160,13 @@ P&L 12-10 -> 12-11: +$1.088mm = roll +0.443 / curve +2.909 / Treasury basis -1.5
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT; LLM_* settings and a key for the agents
-pytest -q                         # 250 tests, no network or API key needed
+pytest -q                         # 262 tests, no network or API key needed
 python -m fimon.cli all           # fetch -> validate -> fund-level check -> risk -> changes -> credit
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (attribution needs two)
 python -m fimon.cli brief --date 2026-12-11   # agents write reports/<date>/brief.md and summary.pptx
 python -m fimon.cli runlog                    # run log: p50/p95 cost and latency, failures, verifier pass rate
 python -m evals.run_all                       # evaluation table from saved results (no model calls)
+python -m fimon.cli serve                     # local dashboard at http://127.0.0.1:8000/ (read-only view of reports/)
 ```
 
 If iShares blocks the scripted download:

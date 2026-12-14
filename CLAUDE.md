@@ -20,6 +20,7 @@ python -m fimon.cli brief [--date D1 --from D0]      # agents write reports/<D1>
 python -m fimon.cli slide [--date D1]                # reports/<D1>/summary.pptx from tool outputs + verified brief summary (no LLM)
 python -m fimon.cli runlog                           # SQLite run log reports/runs.sqlite: import runs, print p50/p95 cost/latency
 python -m evals.run_all                              # Phase 5 results table from evals/results/ (no LLM)
+python -m fimon.cli serve [--port 8000]              # local read-only dashboard over reports/ (127.0.0.1 only)
 python -m fimon.cli fetch --lqd <csv> --govt <csv>   # if iShares blocks scripted download
 python -m fimon.cli validate|risk [--date YYYY-MM-DD]
 ```
@@ -51,6 +52,8 @@ fimon/monitoring/freshness.py  data check: curve vs holdings dates, data age, mu
 fimon/monitoring/health.py     run-health footer (code-written) and run counts
 fimon/monitoring/runlog.py     SQLite run log reports/runs.sqlite
 fimon/report/slide.py   one-slide summary (python-pptx); numbers from tools, takeaways from the verified brief
+fimon/web/api.py        dashboard data: report files -> JSON (NaN -> null), claim spans in the brief, run log, evals table
+fimon/web/server.py     stdlib HTTP server, localhost only; static/ holds index.html, app.js (SVG charts, no CDN), app.css
 evals/                  Phase 5: inject.py, tool_use.py + tool_gold.jsonl, judge.py, writer_errors.py, run_all.py; results/ committed
 data/snapshots/<date>/  inputs per day (git-ignored)
 reports/<date>/         outputs per day (git-ignored)
@@ -102,6 +105,8 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **Live-run lessons (Dec 14, later):** one bad extraction item must never void the whole extraction (no direction, out-of-range ids: drop items one by one and log). The writer gets ranges wrong when it reads min/max off the tenors itself, so the curve tool gives `change_range_bp` per segment. Tenor spans in the text ("from 2y through 30y", "(2y through 30y)", "from 1y outward") decide range and group scope. A bracketed tenor binds to the number before it only when it stands alone ("(≈15y)"), not when it opens a span ("(1M through 1y)"). iShares truncates names, e.g. "CHARTER COMMUNICATIONS OPERATING L". Run briefs with a one-off `LLM_COST_CAP_USD=0.75` when two revisions are possible.
 - **LangSmith:** `.env` has `LANGSMITH_TRACING=true` but an empty `LANGSMITH_API_KEY`, so `configure_tracing()` turns tracing off (an empty key gives 401s). Traces need a key from the user.
 - **Slide QA:** LibreOffice isn't installed; `qlmanage -t -s 1800 -o <dir> deck.pptx` renders a PNG (it substitutes a serif font for Calibri/Cambria, so widths are approximate). Rendered table rows are ~0.3", so the layout uses 0.3" rows.
+- **Dashboard claim marks:** a claim's `before` is the verifier parser's context with citations and labels ("2s10s") blanked out, so it is not a substring of the brief. `api.anchor_spans` re-runs `extract_numbers` on the sentence and marks the n-th occurrence. Older run records have no `before`; claims then map in text order. pandas wrote bare `NaN` into some report JSON: `api.clean` turns it into null, because browsers reject NaN in JSON.
+- **Dashboard QA:** headless Chrome works for screenshots (`--headless=new --screenshot --virtual-time-budget=6000`). For clicks, start Chrome with `--remote-debugging-port` and drive it over CDP with Node 24's built-in WebSocket; no Playwright or Puppeteer is installed.
 - **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
 
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)

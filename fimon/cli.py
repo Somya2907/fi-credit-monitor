@@ -513,11 +513,30 @@ def run_runlog() -> dict:
     return stats
 
 
+def run_serve(port: int = 8000) -> None:
+    """Local read-only dashboard over reports/ at http://127.0.0.1:<port>/ (localhost only: the
+    reports contain iShares data, which is for personal, non-commercial use)."""
+    from .web.server import make_server
+    files = [*REPORTS.glob("*/brief_run.json"), *REPORTS.glob("evals/runs/*/brief_run.json")]
+    if files:
+        with runlog.connect(RUNLOG) as con:
+            runlog.import_runs(con, files)
+    srv = make_server(REPORTS, RUNLOG, port)
+    print(f"Dashboard: http://127.0.0.1:{srv.server_address[1]}/  (Ctrl+C to stop)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
 def main():
     ap = argparse.ArgumentParser(prog="fimon")
     ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "brief", "slide",
-                                    "runlog", "all"])
+                                    "runlog", "serve", "all"])
     ap.add_argument("--top", type=int, default=40, help="credit: number of issuers by weight")
+    ap.add_argument("--port", type=int, default=8000, help="serve: dashboard port")
     ap.add_argument("--date", type=date.fromisoformat)
     ap.add_argument("--from", dest="d_from", type=date.fromisoformat, help="changes: start snapshot")
     ap.add_argument("--to", dest="d_to", type=date.fromisoformat, help="changes: end snapshot")
@@ -539,6 +558,9 @@ def main():
         return
     if a.cmd == "runlog":
         run_runlog()
+        return
+    if a.cmd == "serve":
+        run_serve(a.port)
         return
     if a.cmd == "brief":
         run_brief(a.date or latest_snapshot(), a.d_from)
