@@ -7,6 +7,7 @@
 - [x] Bond-by-bond validation against iShares, with a tested explanation for each mismatch
 - [x] CLI: `fetch | validate | risk | all`; 11 unit tests
 - [x] Full-universe run (3,442 bonds), T+0 settlement fix, stale-price and long-first-coupon rules, LQD fund-level check, backfilled second snapshot; 20 tests
+- [x] Day-over-day P&L attribution (roll / curve / Treasury basis / spread / residual), spread movers, curve change, relative value vs sector and issuer curve, `changes` CLI; curve day-count fix; 41 tests
 
 ## Day 2: what changed, why, and can we trust the AI's explanation?
 

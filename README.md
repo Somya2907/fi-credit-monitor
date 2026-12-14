@@ -50,15 +50,16 @@ The engine recomputes yield-to-maturity and modified duration for every holding 
 | Cash drag (0.9% cash and money market) | −0.069 → **7.588** |
 | **Published LQD effective duration** | **7.589** |
 
-The spread gap is only partly explained. Our MV-weighted z-spread (call-adjusted) is **104.6bp** against LQD's published **OAS of 100.8bp**: a 3.9bp gap. About 0.9bp would come from cash if the published OAS counts cash at zero spread (an assumption; iShares doesn't document this). The remaining ~2.9bp reflects model differences we can't separate with public data: OAS removes the value of embedded calls and is measured on BlackRock's Treasury curve, while ours is a z-spread on the bootstrapped CMT par curve. G-spread (vs the par yield at maturity) is 102.0bp bullet. Average YTM: ours 6.015% (bullet), published 6.01%. Details: `reports/<date>/fund_level_check.json`.
+The spread gap is only partly explained. Our MV-weighted z-spread (call-adjusted) is **104.6bp** against LQD's published **OAS of 100.8bp**: a 3.8bp gap. About 0.9bp would come from cash if the published OAS counts cash at zero spread (an assumption; iShares doesn't document this). The remaining ~2.9bp reflects model differences we can't separate with public data: OAS removes the value of embedded calls and is measured on BlackRock's Treasury curve, while ours is a z-spread on the bootstrapped CMT par curve. G-spread (vs the par yield at maturity) is 102.0bp bullet. Average YTM: ours 6.015% (bullet), published 6.01%. Details: `reports/<date>/fund_level_check.json`.
 
-**Internal consistency checks** (all in `tests/`, 20 tests, no network):
+**Internal consistency checks** (all in `tests/`, 41 tests, no network):
 - Key-rate DV01s sum to full-revaluation parallel DV01 (within 1%)
 - Bucket hedge leaves zero residual DV01 in every hedge bucket
 - Price↔yield round-trip, analytic DV01 vs ±1bp reprice
 - Textbook cases: par bond yield = coupon; zero-coupon Macaulay duration = maturity
 - Positive convexity: gain at −100bp exceeds loss at +100bp
 - Real-bond regression tests for T+0 settlement, long first coupons, the stale-price rule (including a negative control) and the fund-level bridge
+- P&L attribution: components sum to the actual change within $1 per bond; a pure curve shift gives zero spread P&L; a pure Treasury-basis move is kept out of credit; coupons paid between the dates are counted; an unchanged market earns one weekend of carry
 
 ---
 
@@ -79,15 +80,36 @@ Model portfolio: **$600mm Treasuries (GOVT holdings) + $400mm IG corporates (LQD
 Full-universe output (3,442 bonds, 11 Dec 2026):
 ```
 Portfolio 2026-12-11: MV $1,010mm | yield 5.35% | mod dur 6.45 | DV01 $651,414 | CS01 $313,326
-  rates +100bp       -61.72mm  (-6.11%)
-  rates -100bp       +70.26mm  (+6.96%)
-  bear steepener     -18.66mm  (-1.85%)
-  bull flattener     +19.70mm  (+1.95%)
-  spreads +30%       -10.27mm  (-1.02%)
-  risk-off           +12.54mm  (+1.24%)   <- Treasuries +17.6mm offset corporates -5.1mm
-  Bucket hedge (short face): 2y $292mm | 5y $327mm | 10y $258mm | 30y $169mm
+  rates +100bp       -61.61mm  (-6.10%)
+  rates -100bp       +70.14mm  (+6.95%)
+  bear steepener     -18.64mm  (-1.85%)
+  bull flattener     +19.68mm  (+1.95%)
+  spreads +30%       -10.30mm  (-1.02%)
+  risk-off           +12.42mm  (+1.23%)   <- Treasuries +17.6mm offset corporates -5.2mm
+  Bucket hedge (short face): 2y $291mm | 5y $326mm | 10y $258mm | 30y $169mm
 ```
-Full-revaluation DV01 is $656,788, 0.8% above the analytic (yield-based) $651,414. That's expected: analytic DV01 shifts each bond's own yield, while full revaluation shifts the Treasury par curve and re-bootstraps it, holding z-spreads fixed.
+Full-revaluation DV01 is $655,630, 0.65% above the analytic (yield-based) $651,414. That's expected: analytic DV01 shifts each bond's own yield, while full revaluation shifts the Treasury par curve and re-bootstraps it, holding z-spreads fixed.
+
+### What changed, and why (10 → 11 Dec 2026)
+
+`python -m fimon.cli changes --from 2026-12-10 --to 2026-12-11` attributes the day's P&L bond by bond, by full revaluation, with positions fixed at day-0 face (3,440 bonds held both days; 2 new LQD issues reported separately):
+
+| Component | P&L | What it is |
+|---|---:|---|
+| roll | +$0.443mm | Carry and roll-down: reprice at day 1 on an unchanged curve and spread, plus coupons received. A one-line check, yield × MV × 3/365, gives $0.444mm |
+| curve | +$2.909mm | CMT par curve moved: 2y −4bp, 5y −5bp, 10y −5bp, 30y −4bp (2s10s −1bp, 5s30s +1bp) |
+| basis | −$1.558mm | Actual Treasury prices moved less than CMT (by 1.4–3.0bp, by maturity) |
+| spread | −$0.706mm | Credit: corporate spreads widened 2.3bp (MV-weighted), net of the Treasury basis |
+| residual | −$0.0004 | Reconciliation: largest per-bond residual $0.002 |
+| **total** | **+$1.088mm** | Actual change in value, coupons included |
+
+**Why the basis term exists.** The Treasury's CMT curve and the holdings files price at different times and from different sources. On 11 Dec, GOVT bond yields fell 1–3bp less than CMT at every maturity, both from the published prices and from iShares' own YTMs. Without a basis term, that gap would show up as a 2bp cheapening of every Treasury and would double corporate spread widening (4.5bp vs CMT, 2.3bp net). With it, the Treasuries' leftover spread P&L is −$5.8k.
+
+The same command reports spread movers by issuer and sector, and relative value. For movers, each group counts bonds whose published analytics had a pricing-time issue in validation: 4 of 4 Woodside and 7 of 8 Nomura bonds among the "tightest" issuers, for example. Relative value fits z-spread against ln(duration) with a robust (Huber) regression, in two ways:
+- **vs sector:** 258 cheap / 68 rich. Without ratings in the data, these flags mostly pick out credit quality.
+- **vs the issuer's own curve:** 50 cheap / 98 rich, for issuers with at least 5 bonds. Credit quality is held fixed here, so flags point at the bond itself.
+
+Outputs: `reports/<date>/changes.json`, `attribution.csv`, `relative_value.csv`.
 
 ---
 
@@ -111,9 +133,10 @@ Full-revaluation DV01 is $656,788, 0.8% above the analytic (yield-based) $651,41
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT
-pytest -q                         # 20 tests, no network needed
+pytest -q                         # 41 tests, no network needed
 python -m fimon.cli all           # fetch today's data -> validate -> fund-level check -> risk report
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (second snapshot)
+python -m fimon.cli changes --from 2026-12-10 --to 2026-12-11   # attribution, movers, relative value
 ```
 
 If iShares blocks the scripted download, open the fund page, click **"Download latest fund holdings CSV"** for LQD and GOVT, and run:
@@ -132,10 +155,14 @@ Results are written to `reports/<date>/`: `validation_summary.json`, `validation
 - **First-coupon structure is not in the data.** Off-cycle new issues pay either a short or a long first coupon, and the holdings file doesn't say which. The engine assumes a short stub; the validator identifies long first coupons only when that reproduces iShares (5 bonds), and the risk run doesn't re-model them (the effect is under 0.07y of duration on 5 bonds).
 - **Settlement.** Validation settles on the as-of date to match iShares; risk uses T+1. The difference is a few days of carry and accrued interest.
 - **Coupons rounded to 2dp by iShares.** Treasury coupons are restored exactly (multiples of 1/8). Corporate coupons cannot be, which causes small yield errors on a few bonds.
-- **G-spread / z-spread vs OAS.** Our spreads are not option-adjusted, and they're measured on the CMT par curve. Fund-level z-spread is 3.9bp above LQD's published OAS (10 Dec 2026); see the fund-level check.
+- **G-spread / z-spread vs OAS.** Our spreads are not option-adjusted, and they're measured on the CMT par curve. Fund-level z-spread is 3.8bp above LQD's published OAS (10 Dec 2026); see the fund-level check.
 - **Bills on the curve.** Sub-1y par yields are treated as single-cash-flow instruments; the 1.5-month point is dropped because it duplicates the 2-month pillar.
 - **Vendor prices and timing.** iShares prices are third-party vendor prices. For some Asia-Pacific issuers, the published YTM reflects a different (earlier) price than the published price; see the validation results.
 - **Position sizes** in the model portfolio are an assumption; bonds, prices and weights within each fund are real.
+- **Treasury basis.** The curve is the CMT par curve, not one fitted to the Treasuries held. Attribution measures how actual Treasury prices moved relative to CMT (bucket medians by maturity) and keeps that out of credit. Static spread levels are still quoted vs CMT.
+- **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Phase 2 adds a hand-checked issuer map.
+- **Relative value has no ratings.** Sector flags mostly reflect credit quality; issuer-curve flags also catch structural differences (e.g. subordinated vs senior bank bonds) and low-coupon long bonds. Robust σ is floored at 5bp so quote noise isn't flagged. These are prompts to look, not trade signals.
+- **One-day attribution includes pricing-time noise.** For bonds whose published analytics lag their price (see validation), day-over-day spread changes partly reflect when each day's price was struck.
 
 ---
 

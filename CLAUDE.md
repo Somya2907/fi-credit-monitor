@@ -10,10 +10,11 @@ The task plan is in **PLAN.md**. Work through it in order, and tick the checkbox
 ## Commands
 ```bash
 source .venv/bin/activate
-pytest -q                               # must stay green (20 tests after Phase 0)
+pytest -q                               # must stay green (41 tests after Phase 1)
 python -m fimon.cli all                 # fetch -> validate -> fundcheck -> risk for today
 python -m fimon.cli fetch --date YYYY-MM-DD          # backfill a past business day (historical endpoint)
 python -m fimon.cli fundcheck [--date YYYY-MM-DD]    # LQD duration/OAS vs published fund analytics
+python -m fimon.cli changes [--from D0 --to D1]      # attribution, movers, relative value (also run by `all`)
 python -m fimon.cli fetch --lqd <csv> --govt <csv>   # if iShares blocks scripted download
 python -m fimon.cli validate|risk [--date YYYY-MM-DD]
 ```
@@ -24,6 +25,9 @@ fimon/data/sources.py   loaders: Treasury par curve XML, iShares holdings CSV, F
 fimon/engine/bonds.py   BondSpec + per-bond analytics (yield, mod/mac duration, convexity, DV01)
 fimon/engine/curve.py   TreasuryCurve (par -> log-linear discount), key-rate bumps, G/z-spread
 fimon/engine/risk.py    Portfolio: summary, full-reval scenarios, key-rate DV01, bucket hedge
+fimon/engine/attribution.py  day-over-day P&L: roll / curve / basis / spread / residual (full reval)
+fimon/engine/movers.py  spread movers by issuer/sector, curve change, issuer_key (approximate)
+fimon/engine/relval.py  robust spread-vs-ln(duration) fit, cheap/rich flags by sector or issuer curve
 fimon/portfolio.py      holdings -> BondSpecs, coupon snapping, model portfolio ($600mm GOVT + $400mm LQD)
 fimon/validate.py       engine vs iShares-published YTM/mod duration, mismatch classifier, fund-level check
 fimon/cli.py            fetch / validate / risk / all
@@ -47,6 +51,9 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **iShares YTM can lag its own price** (Japanese/Australian issuers). The classifier's stale-price rule needs the prior snapshot; `run_validate` picks it up automatically.
 - **New issues can have a long first coupon**; the file doesn't say which. `BondSpec.long_first_coupon` merges the short stub. It's a validator rule only: making it the default breaks real short-stub bonds (Baker Hughes, Energy Transfer).
 - **Fund-level analytics** (effective duration `modelOad`, OAS, avg YTM) are JSON embedded in the iShares product page, dated **one business day behind** holdings. `fetch` saves them to `data/snapshots/<their date>/fund_LQD.json`.
+- **Curve time axis must be Actual/365F (`CURVE_DC`).** ActualActual(Bond) without a schedule counts whole months, which gave zero carry over a weekend. Fixed in Phase 1; `test_curve_time_axis_moves_daily` guards it.
+- **CMT vs holdings pricing basis.** On a day rates move, GOVT bond yields can move 1–3bp less than CMT. Attribution has a `basis` component (median Treasury z-spread change by maturity bucket), and corporate spread moves are reported net of it (`dz_ex_basis_bp`). Don't call raw `dz_bp` a credit move.
+- **Relative value vs sector mostly detects ratings** (none in the data). Issuer-curve RV holds credit fixed; robust σ is floored at 5bp.
 - **FRED drops spoofed-browser and unknown custom User-Agents.** The stock `python-requests` UA works (`FRED_UA`).
 - **iShares rounds coupons to 2dp** (1.375 -> 1.38). Treasury coupons are snapped to the nearest 1/8 in `snap_coupon`; corporate coupons can't be restored.
 - **Bank fixed-to-float bonds:** iShares prices them to a call date one year before maturity. The validator detects this, and `apply_call_adjustments` re-models them to that date.
@@ -61,7 +68,8 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)
 - Validation: 87.8% match (Treasuries 100%, corporates 86.9%), with matched MAE of 0.33bp YTM and 0.0035y duration. 11.7% explained (365 call-1y, 31 stale price, 5 long first coupon, 2 option flag), 0.5% unexplained (18 bonds).
 - LQD fund check (2026-12-10): reconstructed effective duration 7.588 vs published 7.589; z-spread 104.6bp vs OAS 100.8bp.
-- Risk: MV $1,010mm, yield 5.35%, mod duration 6.45, DV01 $651k (full reval $657k), CS01 $313k. +100bp gives −$61.7mm; −100bp gives +$70.3mm.
+- Risk: MV $1,010mm, yield 5.35%, mod duration 6.45, DV01 $651k (full reval $656k), CS01 $313k. +100bp gives −$61.6mm; −100bp gives +$70.1mm.
+- Changes 12-10 → 12-11 (3,440 bonds): total +$1.088mm = roll +0.443 / curve +2.909 / basis −1.558 / spread −0.706; max |residual| $0.002 per bond. Corporate spreads +2.3bp net of basis (+4.5bp vs CMT).
 
 ## Sample-run reference numbers (186 bonds, 2026-12-11; before the T+0 fix)
 - Validation: 89.8% match (Treasuries 98.2%, corporates 86.0%), with matched MAE of 0.35bp YTM and 0.007y duration. 8.6% explained, 1.6% unexplained.

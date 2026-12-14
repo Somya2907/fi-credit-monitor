@@ -5,6 +5,7 @@
     python -m fimon.cli validate [--date YYYY-MM-DD]   # engine vs iShares-published analytics
     python -m fimon.cli fundcheck [--date YYYY-MM-DD]  # LQD-level duration/OAS vs published
     python -m fimon.cli risk     [--date YYYY-MM-DD]   # portfolio risk, scenarios, hedge
+    python -m fimon.cli changes [--from D0 --to D1]    # P&L attribution, movers, relative value
     python -m fimon.cli all                            # fetch + validate + risk
     python -m fimon.cli fetch --date 2026-12-10        # backfill a past business day
 
@@ -17,9 +18,13 @@ import json
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .data import sources
+from .engine.attribution import attribute
+from .engine.movers import curve_change, top_spread_movers
+from .engine.relval import relative_value
 from .engine.curve import TreasuryCurve
 from .engine.risk import STANDARD_SCENARIOS, Portfolio
 from .portfolio import DEFAULT_ALLOCATION, apply_call_adjustments, clean_holdings, model_portfolio
@@ -174,13 +179,126 @@ def run_risk(day: date, allocation=DEFAULT_ALLOCATION) -> dict:
     return report
 
 
+# --------------------------------------------------------------------------- changes
+def validation_for(day: date, holdings: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Cached validation_detail.csv for the day if present, else recompute (no file written)."""
+    p = REPORTS / day.isoformat() / "validation_detail.csv"
+    if p.exists():
+        return pd.read_csv(p, dtype={"cusip": str})
+    return compare(pd.concat(holdings.values()), day)
+
+
+def _bond_rows(df: pd.DataFrame, cols: list[str]) -> list[dict]:
+    return [{k: (round(float(v), 2) if isinstance(v, (float, int)) and k != "id" else v)
+             for k, v in r.items()} for r in df[cols].to_dict("records")]
+
+
+def run_changes(d0: date, d1: date, allocation=DEFAULT_ALLOCATION, n: int = 10) -> dict:
+    """What changed between two snapshots, and why: P&L attribution, curve change,
+    spread movers and relative value. Writes reports/<d1>/changes.json and CSVs."""
+    if d0 >= d1:
+        raise SystemExit(f"--from ({d0}) must be before --to ({d1})")
+    (h0, c0), (h1, c1) = load_snapshot(d0), load_snapshot(d1)
+    v0, v1 = validation_for(d0, h0), validation_for(d1, h1)
+    specs0 = apply_call_adjustments(model_portfolio(h0, allocation), v0)
+    specs1 = apply_call_adjustments(model_portfolio(h1, allocation), v1)
+
+    att = attribute(d0, specs0, c0.par, d1, specs1, c1.par)
+    # bonds whose published analytics showed a pricing-time issue on either day
+    flagged = set()
+    for v in (v0, v1):
+        note = v["note"].notna() if "note" in v else False
+        flagged |= set(v.loc[v.explanation.str.contains("stale", na=False) | note, "cusip"])
+    att.bonds["data_flag"] = np.where(att.bonds.id.isin(flagged), "pricing-time (see validation)", None)
+    b = att.bonds[att.bonds.error.isna()]
+    port1 = Portfolio(d1, specs1, c1)
+    unexplained = set(v1.loc[v1.explanation == "unexplained", "cusip"])
+    rv = relative_value(port1.bonds[port1.bonds.error.isna()], exclude_ids=unexplained)
+    rv_iss = relative_value(port1.bonds[port1.bonds.error.isna()], exclude_ids=unexplained, by="issuer")
+
+    meta = {d.isoformat(): json.loads((SNAP / d.isoformat() / "meta.json").read_text())
+            for d in (d0, d1) if (SNAP / d.isoformat() / "meta.json").exists()}
+    warnings = [f"{d}: curve dated {m['curve_date']}, holdings {m['holdings_as_of']}"
+                for d, m in meta.items() if m.get("curve_date") != m.get("holdings_as_of")]
+    comp = ["total", *att.COMPONENTS]
+    cols = ["id", "name", "sector", "mv0", *comp, "dz_bp", "dz_ex_basis_bp", "data_flag"]
+    report = {
+        "from": d0.isoformat(), "to": d1.isoformat(), "allocation": allocation,
+        "data": meta, "freshness_warnings": warnings,
+        "method": "full revaluation; positions fixed at day-0 face; T+1 settlement; "
+                  "see fimon/engine/attribution.py for component definitions",
+        "portfolio": att.totals(),
+        "by_asset_type": att.totals("asset_type"),
+        "by_sector": att.totals("sector"),
+        "reconciliation": att.reconciliation(),
+        "treasury_basis_bp": att.basis_curve,
+        "added": {"n": len(att.added), "market_value": float(att.added.market_value.sum()),
+                  "bonds": _bond_rows(att.added, ["id", "name", "sector", "coupon", "market_value"])},
+        "removed": {"n": len(att.removed), "market_value": float(att.removed.market_value.sum()),
+                    "bonds": _bond_rows(att.removed, ["id", "name", "sector", "coupon", "market_value"])},
+        "top_contributors": {"gainers": _bond_rows(b.nlargest(n, "total"), cols),
+                             "losers": _bond_rows(b.nsmallest(n, "total"), cols)},
+        "curve_change": curve_change(c0.par, c1.par),
+        "spread_movers": {"issuer": top_spread_movers(b, n, "issuer"),
+                          "sector": top_spread_movers(b, n, "sector")},
+        "corp_spread_change_bp": {
+            "raw_vs_cmt_mv_weighted": float(np.average(b[b.asset_type == "corporate"].dz_bp,
+                                                       weights=b[b.asset_type == "corporate"].mv0)),
+            "ex_treasury_basis_mv_weighted": float(np.average(b[b.asset_type == "corporate"].dz_ex_basis_bp,
+                                                              weights=b[b.asset_type == "corporate"].mv0))},
+        "relative_value": {
+            g: {"as_of": d1.isoformat(), "peer_group": g, "n_bonds": int(len(df)),
+                "n_excluded_unexplained": len(unexplained),
+                "n_cheap": int((df.flag == "cheap").sum()), "n_rich": int((df.flag == "rich").sum()),
+                "caveat": caveat,
+                "cheapest": _bond_rows(df.nlargest(n, "z"), list(df.columns)),
+                "richest": _bond_rows(df.nsmallest(n, "z"), list(df.columns))}
+            for g, df, caveat in (
+                ("sector", rv, "no ratings in the data: sector flags largely reflect credit quality"),
+                ("issuer", rv_iss, "vs the same issuer's other bonds: credit quality held fixed"))},
+    }
+    out = REPORTS / d1.isoformat()
+    out.mkdir(parents=True, exist_ok=True)
+    att.bonds.to_csv(out / "attribution.csv", index=False)
+    pd.concat([rv, rv_iss]).to_csv(out / "relative_value.csv", index=False)
+    (out / "changes.json").write_text(json.dumps(report, indent=1, default=str))
+
+    p = report["portfolio"]
+    print(f"\nChanges {d0} -> {d1} ({p['n_bonds']} bonds held both days)")
+    print("  P&L $mm: " + " | ".join(f"{k} {p[k]/1e6:+.3f}" for k in comp)
+          + f"   (max |residual| per bond ${report['reconciliation']['max_abs_residual_usd']:.4f})")
+    cc = report["curve_change"]
+    print("  Curve bp: " + " ".join(f"{t} {v:+.0f}" for t, v in cc["tenor_change_bp"].items()
+                                     if t in ("2Y", "5Y", "10Y", "30Y"))
+          + f" | 2s10s {cc['2s10s']['change_bp']:+.0f} | 5s30s {cc['5s30s']['change_bp']:+.0f}")
+    cs = report["corp_spread_change_bp"]
+    print(f"  Corp spreads: {cs['ex_treasury_basis_mv_weighted']:+.1f}bp net of Treasury basis "
+          f"({cs['raw_vs_cmt_mv_weighted']:+.1f}bp vs CMT)")
+    rvs = report["relative_value"]
+    print(f"  Added {report['added']['n']}, removed {report['removed']['n']} | RV vs sector: "
+          f"{rvs['sector']['n_cheap']} cheap / {rvs['sector']['n_rich']} rich; vs issuer curve: "
+          f"{rvs['issuer']['n_cheap']} cheap / {rvs['issuer']['n_rich']} rich")
+    for w in warnings:
+        print(f"  ! {w}")
+    return report
+
+
 def main():
     ap = argparse.ArgumentParser(prog="fimon")
-    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "all"])
+    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "all"])
     ap.add_argument("--date", type=date.fromisoformat)
+    ap.add_argument("--from", dest="d_from", type=date.fromisoformat, help="changes: start snapshot")
+    ap.add_argument("--to", dest="d_to", type=date.fromisoformat, help="changes: end snapshot")
     ap.add_argument("--lqd", help="path to a manually downloaded LQD holdings CSV")
     ap.add_argument("--govt", help="path to a manually downloaded GOVT holdings CSV")
     a = ap.parse_args()
+    if a.cmd == "changes":
+        d1 = a.d_to or latest_snapshot()
+        d0 = a.d_from or previous_snapshot(d1)
+        if d0 is None:
+            raise SystemExit(f"No snapshot before {d1}. Backfill one: python -m fimon.cli fetch --date ...")
+        run_changes(d0, d1)
+        return
     if a.cmd in ("fetch", "all"):
         day = fetch(a.lqd, a.govt, a.date)
     else:
@@ -193,6 +311,8 @@ def main():
         run_fund_check()          # latest date with same-dated fund analytics
     if a.cmd in ("risk", "all"):
         run_risk(day)
+    if a.cmd == "all" and previous_snapshot(day):
+        run_changes(previous_snapshot(day), day)
 
 
 if __name__ == "__main__":

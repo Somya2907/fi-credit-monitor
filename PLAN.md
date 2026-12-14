@@ -18,16 +18,16 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 
 ## Phase 1: What changed, and why  (MUST, ~3h)
 
-- [ ] **1.1 P&L attribution** in `fimon/engine/attribution.py`: `attribute(day0, day1) -> DataFrame` per bond, for CUSIPs held both days, with position sizes fixed from day 0.
+- [x] **1.1 P&L attribution** in `fimon/engine/attribution.py`: `attribute(day0, day1) -> DataFrame` per bond, for CUSIPs held both days, with position sizes fixed from day 0.
   - `roll`: reprice at the day-1 date with the day-0 curve and day-0 z-spread, minus the day-0 dirty value. Add coupons paid between the dates.
   - `curve`: reprice with the day-1 curve and day-0 z-spread, minus the roll-adjusted value.
   - `spread`: actual day-1 value (from the day-1 iShares price) minus the curve-adjusted value.
   - `residual`: actual change minus (roll + curve + spread). This should be about 0 by construction; it's the reconciliation check.
   - Report holdings added and removed separately.
   - Accept: tests show the components sum to the actual change within $1 per bond, and that a pure curve shift with unchanged spreads gives spread ≈ 0.
-- [ ] **1.2 Movers** in `fimon/engine/movers.py`: `top_spread_movers(n, by="issuer"|"sector")` (z-spread change in bp, MV-weighted) and `curve_change()` (bp change per tenor, 2s10s and 5s30s slope change).
-- [ ] **1.3 Relative value (SHOULD).** Within each sector, fit spread against duration (a robust linear or LOWESS fit), and flag bonds whose residual is beyond ±2 robust standard deviations as cheap or rich. Accept: a table with bond, sector, spread, fitted value and residual in bp.
-- [ ] **1.4 CLI.** Add `python -m fimon.cli changes --from D0 --to D1`, writing `reports/<D1>/changes.json`.
+- [x] **1.2 Movers** in `fimon/engine/movers.py`: `top_spread_movers(n, by="issuer"|"sector")` (z-spread change in bp, MV-weighted) and `curve_change()` (bp change per tenor, 2s10s and 5s30s slope change).
+- [x] **1.3 Relative value (SHOULD).** Within each sector, fit spread against duration (a robust linear or LOWESS fit), and flag bonds whose residual is beyond ±2 robust standard deviations as cheap or rich. Accept: a table with bond, sector, spread, fitted value and residual in bp.
+- [x] **1.4 CLI.** Add `python -m fimon.cli changes --from D0 --to D1`, writing `reports/<D1>/changes.json`.
 
 ---
 

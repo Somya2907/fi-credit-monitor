@@ -99,3 +99,31 @@ def test_parse_real_ishares_layout():
     assert len(clean) == 2                      # cash row dropped
     assert clean.iloc[0].coupon_pct == 1.375    # 1.38 restored to 1 3/8
     assert clean.iloc[0].par == 1_000_000_000.0
+
+
+def test_curve_time_axis_moves_daily():
+    # Regression: ActualActual(Bond) without a schedule counted whole months, so the
+    # discount factor to a fixed date did not change between 10 and 15 Dec (no carry).
+    from fimon.engine.bonds import to_ql
+    m = to_ql(date(2036, 5, 6))
+    dfs = [TreasuryCurve(date(2026, 12, d), PAR).handle.discount(m) for d in (10, 11, 14)]
+    assert dfs[0] < dfs[1] < dfs[2]
+
+
+def test_one_day_roll_earns_carry():
+    # Unchanged curve and z-spread: a ~5% bond's dirty value grows by about yield x 3/365
+    # from Fri to Mon settlement (plus a little roll-down on an upward-sloping curve).
+    from fimon.engine.attribution import attribute
+    from dataclasses import replace
+    import QuantLib as ql
+    from fimon.engine.bonds import build_bond, day_counter
+    from fimon.engine.curve import price_with_spread, z_spread
+    d0, d1 = date(2026, 12, 10), date(2026, 12, 11)
+    s = BondSpec("C", "C", "corporate", 5.0, date(2036, 5, 6), 100.0, 1e6)
+    b, dc = build_bond(s, d0), day_counter("corporate")
+    z = z_spread(b, 100.0, TreasuryCurve(d0, PAR), dc)
+    c1 = TreasuryCurve(d1, PAR)
+    clean1 = price_with_spread(b, c1, z, dc) - ql.BondFunctions.accruedAmount(b)
+    a = attribute(d0, [s], PAR, d1, [replace(s, clean_price=clean1)], PAR).bonds.iloc[0]
+    carry = 1e6 * 0.05 * 3 / 365
+    assert 0.8 * carry < a.roll < 1.5 * carry

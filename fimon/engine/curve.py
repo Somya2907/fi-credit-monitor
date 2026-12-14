@@ -23,6 +23,7 @@ TENORS_M = {
 }
 # Key-rate buckets used for key-rate durations and hedging
 KEY_TENORS_Y = [0.5, 1, 2, 3, 5, 7, 10, 20, 30]
+CURVE_DC = ql.Actual365Fixed()   # time axis of the discount curve (see _bootstrap)
 
 
 class TreasuryCurve:
@@ -55,8 +56,12 @@ class TreasuryCurve:
             ))
         # Log-linear discount (piecewise-flat forwards) keeps key-rate bumps local;
         # cubic schemes spread a single-node bump across the whole curve.
+        # The curve's time axis is Actual/365F. ActualActual(Bond) without a coupon
+        # schedule counts whole months (Dec 10 and Dec 15 -> same year fraction to a
+        # given date), which removes carry over short horizons and blurs cash flows
+        # within a month. The helpers above keep Act/Act (Bond) for coupon accrual.
         curve = ql.PiecewiseLogLinearDiscount(
-            SETTLEMENT_DAYS, CAL, helpers, ql.ActualActual(ql.ActualActual.Bond))
+            SETTLEMENT_DAYS, CAL, helpers, CURVE_DC)
         curve.enableExtrapolation()
         return curve
 
