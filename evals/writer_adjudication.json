@@ -1,5 +1,5 @@
 {
- "note": "First-draft writer errors adjudicated by Claude (Opus 5.5) from the run logs on 2026-12-14: every verifier flag was checked against the cited evidence, and every first draft was scanned for ranges, counts in words and 'unchanged/flat' claims. A flag counts as a writer error only if the sentence is false or unsupported by the evidence. Not human-reviewed.",
+ "note": "First-draft writer errors adjudicated by Claude (Opus 5.5) from the run logs on 2026-12-14: every verifier flag was checked against the cited evidence, and every first draft was scanned for ranges, counts in words and 'unchanged/flat' claims. A flag counts as a writer error only if the sentence is false or unsupported by the evidence. Not human-reviewed. Revised 2026-12-14 after Codex labelled the 50 judge-calibration claims independently (48/50 agreement with Claude, kappa 0.92): its two disagreements (SpaceX 10-K scope, Oracle mixed-basis spread move) were accepted, and every draft was re-scanned for those phrasings and for 'most stressed'. 'minor' = shorthand that overstates the evidence's scope; 'material' = a false or unsupported statement.",
  "runs": [
   {
    "run": "phase3_run",
@@ -8,13 +8,25 @@
    "errors": [
     {
      "type": "false_range",
-     "what": "'fell 4-5 bp from 2y through 30y': the 3y fell 3 bp"
+     "what": "'fell 4-5 bp from 2y through 30y': the 3y fell 3 bp",
+     "severity": "material"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ],
    "published_errors": [
     {
      "type": "false_range",
-     "what": "'fell 4-5 bp from 2y through 30y'"
+     "what": "'fell 4-5 bp from 2y through 30y'",
+     "severity": "material"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },
@@ -25,15 +37,23 @@
    "errors": [
     {
      "type": "false_range",
-     "what": "'fell 4-5 bp from 2y through 30y'"
+     "what": "'fell 4-5 bp from 2y through 30y'",
+     "severity": "material"
     },
     {
      "type": "derived_count",
-     "what": "'Seven issuers are flagged': a count the writer made"
+     "what": "'Seven issuers are flagged': a count the writer made",
+     "severity": "material"
     },
     {
      "type": "derived_count",
-     "what": "'triggers all three rules'"
+     "what": "'triggers all three rules'",
+     "severity": "material"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },
@@ -44,7 +64,13 @@
    "errors": [
     {
      "type": "false_group_direction",
-     "what": "'Front-end rates were unchanged': 3M and 6M rose 1 bp"
+     "what": "'Front-end rates were unchanged': 3M and 6M rose 1 bp",
+     "severity": "material"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },
@@ -55,11 +81,23 @@
    "errors": [
     {
      "type": "derived_count",
-     "what": "'Seven issuers are flagged'"
+     "what": "'Seven issuers are flagged'",
+     "severity": "material"
     },
     {
      "type": "derived_count",
-     "what": "'all three rules triggered'"
+     "what": "'all three rules triggered'",
+     "severity": "material"
+    },
+    {
+     "type": "unsupported_superlative",
+     "severity": "material",
+     "what": "'CVS HEALTH is the most stressed': the watchlist does not rank stress; Boeing has higher leverage, Intel negative coverage"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },
@@ -70,11 +108,23 @@
    "errors": [
     {
      "type": "false_range",
-     "what": "'fell 4-5 bp from 2y through 30y'"
+     "what": "'fell 4-5 bp from 2y through 30y'",
+     "severity": "material"
     },
     {
      "type": "derived_count",
-     "what": "'Seven issuers are flagged'"
+     "what": "'Seven issuers are flagged'",
+     "severity": "material"
+    },
+    {
+     "type": "unsupported_superlative",
+     "severity": "material",
+     "what": "'CVS HEALTH is the most stressed': the watchlist does not rank stress; Boeing has higher leverage, Intel negative coverage"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },
@@ -82,13 +132,35 @@
    "run": "phase4_run5_sonnet",
    "verifier": "Phase 4, Sonnet",
    "status": "blocked",
-   "errors": []
+   "errors": [
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
+    }
+   ]
   },
   {
    "run": "phase4_run6_sonnet",
    "verifier": "Phase 4, Sonnet",
    "status": "blocked",
-   "errors": []
+   "errors": [
+    {
+     "type": "unsupported_superlative",
+     "severity": "material",
+     "what": "'CVS HEALTH is the most stressed': the watchlist does not rank stress; Boeing has higher leverage, Intel negative coverage"
+    },
+    {
+     "type": "mixed_basis",
+     "severity": "material",
+     "what": "'ORACLE tightened 13.2 bp to 372.9 bp': change is net of Treasury basis, level is raw (raw move -10.9bp)"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
+    }
+   ]
   },
   {
    "run": "phase4_run7_sonnet",
@@ -97,11 +169,23 @@
    "errors": [
     {
      "type": "false_range",
-     "what": "'fell 4-5 bp from 2y through 30y'"
+     "what": "'fell 4-5 bp from 2y through 30y'",
+     "severity": "material"
     },
     {
      "type": "wrong_citation",
-     "what": "'a 4-5 bp Treasury rally' cited to the P&L attribution entry, which has no yield changes"
+     "what": "'a 4-5 bp Treasury rally' cited to the P&L attribution entry, which has no yield changes",
+     "severity": "material"
+    },
+    {
+     "type": "unsupported_superlative",
+     "severity": "material",
+     "what": "'CVS HEALTH is the most stressed': the watchlist does not rank stress; Boeing has higher leverage, Intel negative coverage"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },
@@ -112,17 +196,30 @@
    "errors": [
     {
      "type": "false_range",
-     "what": "'2y-30y yields fell 4-5 bp'"
+     "what": "'2y-30y yields fell 4-5 bp'",
+     "severity": "material"
     },
     {
      "type": "false_group_direction",
-     "what": "'Front-end rates were unchanged' (published: the verifier checked 1M only)"
+     "what": "'Front-end rates were unchanged' (published: the verifier checked 1M only)",
+     "severity": "material"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ],
    "published_errors": [
     {
      "type": "false_group_direction",
-     "what": "'Front-end rates were unchanged'"
+     "what": "'Front-end rates were unchanged'",
+     "severity": "material"
+    },
+    {
+     "type": "overstated_scope",
+     "severity": "minor",
+     "what": "'SpaceX has no full-year 10-K': evidence says only that SEC companyfacts has no full-year 10-K period"
     }
    ]
   },

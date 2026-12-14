@@ -49,12 +49,13 @@ def rows():
     r = _load("writer")
     if r:
         out.append(("Writer first drafts (before verification)",
-                    f"{r['first_draft_errors']} errors in {r['first_drafts']} drafts "
-                    f"({r['errors_per_100_logged_claims']} per 100 claims)",
+                    f"{r['first_draft_material_errors']} material + {r['first_draft_errors'] - r['first_draft_material_errors']} minor "
+                    f"in {r['first_drafts']} drafts ({r['material_errors_per_100_logged_claims']} material per 100 claims)",
                     ", ".join(f"{k} {v}" for k, v in r["errors_by_type"].items())))
         out.append(("Published briefs (after verification)",
-                    f"{r['phase4_published_errors']} error in {r['phase4_published_briefs']} briefs",
-                    "Phase 4 verifier; adjudicated by Claude, not human-reviewed"))
+                    f"{r['phase4_published_material_errors']} material + "
+                    f"{r['phase4_published_errors'] - r['phase4_published_material_errors']} minor in {r['phase4_published_briefs']} briefs",
+                    "Phase 4 verifier; adjudicated by Claude, label disagreements reviewed with Codex; no human review"))
     return out
 
 

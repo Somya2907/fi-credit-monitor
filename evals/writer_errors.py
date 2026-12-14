@@ -24,21 +24,30 @@ def main():
             if history and len(history[0].get("claims", [])) > 1:
                 claims[run["run"]] = len(history[0]["claims"])
     errors = [e for run in runs for e in run["errors"]]
+    material = [e for e in errors if e.get("severity", "material") == "material"]
+    count = lambda rs, key, sev=None: sum(sum(1 for e in r.get(key, []) if sev is None or e.get("severity", "material") == sev) for r in rs)
     published = [r for r in runs if r["status"] == "published"]
     phase4_published = [r for r in published if r["verifier"].startswith("Phase 4")]
     summary = {
         "first_drafts": len(runs),
         "first_draft_errors": len(errors),
+        "first_draft_material_errors": len(material),
         "errors_per_first_draft": round(len(errors) / len(runs), 2),
+        "material_errors_per_first_draft": round(len(material) / len(runs), 2),
         "first_drafts_with_any_error": sum(bool(r["errors"]) for r in runs),
+        "first_drafts_with_material_error": sum(count([r], "errors", "material") > 0 for r in runs),
         "errors_by_type": dict(Counter(e["type"] for e in errors)),
         "first_draft_claims_logged": sum(claims.values()) or None,
-        "errors_per_100_logged_claims": round(100 * sum(len(r["errors"]) for r in runs if r["run"] in claims)
+        "errors_per_100_logged_claims": round(100 * count([r for r in runs if r["run"] in claims], "errors")
                                               / sum(claims.values()), 2) if claims else None,
+        "material_errors_per_100_logged_claims": round(100 * count([r for r in runs if r["run"] in claims], "errors", "material")
+                                                       / sum(claims.values()), 2) if claims else None,
         "published_briefs": len(published),
-        "published_errors": sum(len(r.get("published_errors", [])) for r in published),
+        "published_errors": count(published, "published_errors"),
+        "published_material_errors": count(published, "published_errors", "material"),
         "phase4_published_briefs": len(phase4_published),
-        "phase4_published_errors": sum(len(r.get("published_errors", [])) for r in phase4_published),
+        "phase4_published_errors": count(phase4_published, "published_errors"),
+        "phase4_published_material_errors": count(phase4_published, "published_errors", "material"),
         "blocked_briefs": sum(r["status"] == "blocked" for r in runs),
         "adjudication": adj["note"],
     }
