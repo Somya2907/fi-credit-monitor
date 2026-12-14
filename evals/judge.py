@@ -120,12 +120,7 @@ def prepare(n_real: int = 30, n_cause: int = 10, n_driver: int = 10, seed: int =
     print(f"Label: {labels}\nRead:  {PRIVATE / 'judge_labeling.md'}")
 
 
-def score(batch: int = 10, budget: float = 0.5):
-    from fimon.agents.ledger import RunGuard
-    from fimon.verify.verifier import _JUDGE, Judgments, _request
-    from .inject import _verifier_invoke
-
-    items = {i["id"]: i for i in json.loads((PRIVATE / "judge_items.json").read_text())}
+def _labels() -> dict[str, bool]:
     human = {}
     with open(PRIVATE / "judge_labels.csv") as f:
         for row in csv.DictReader(f):
@@ -136,7 +131,32 @@ def score(batch: int = 10, budget: float = 0.5):
                 human[row["id"]] = label == "supported"
     if not human:
         raise SystemExit("No labels yet in judge_labels.csv")
+    return human
 
+
+def label_check(human: dict[str, bool], items: dict) -> dict:
+    """Labels vs the hidden source key: altered claims (invented cause, swapped driver) should be unsupported."""
+    out = {}
+    for s in ("real", "invented_cause", "swapped_driver"):
+        ids = [i for i in human if items[i]["source"] == s]
+        out[s] = {"n": len(ids), "labeled_supported": sum(human[i] for i in ids)}
+    return out
+
+
+def check():
+    items = {i["id"]: i for i in json.loads((PRIVATE / "judge_items.json").read_text())}
+    result = label_check(_labels(), items)
+    print(json.dumps(result, indent=1))
+    return result
+
+
+def score(batch: int = 10, budget: float = 0.5, labeler: str = "human"):
+    from fimon.agents.ledger import RunGuard
+    from fimon.verify.verifier import _JUDGE, Judgments, _request
+    from .inject import _verifier_invoke
+
+    items = {i["id"]: i for i in json.loads((PRIVATE / "judge_items.json").read_text())}
+    human = _labels()
     guard = RunGuard(0, 0, cost_cap_usd=budget, max_tool_calls=0)
     invoke, model = _verifier_invoke(guard)
     ids, judged = sorted(human), {}
@@ -158,7 +178,7 @@ def score(batch: int = 10, budget: float = 0.5):
                  sum(r[1] == h and r[2] == j for r in rows) for h in (True, False) for j in (True, False)}
     by_source = {s: {"n": sum(r[3] == s for r in rows), "agree": sum(r[3] == s and r[1] == r[2] for r in rows)}
                  for s in ("real", "invented_cause", "swapped_driver")}
-    summary = {"judge_model": model, "labeled": n, "agreement": round(agree / n, 3),
+    summary = {"judge_model": model, "labeler": labeler, "labels_vs_source": label_check(human, items), "labeled": n, "agreement": round(agree / n, 3),
                "cohen_kappa": round(kappa, 3) if kappa is not None else None, "confusion": confusion,
                "by_source": by_source, "cost_usd": round(guard.cost_usd, 4)}
     RESULTS.mkdir(parents=True, exist_ok=True)
@@ -172,6 +192,13 @@ def score(batch: int = 10, budget: float = 0.5):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("step", choices=["prepare", "score"])
+    ap.add_argument("step", choices=["prepare", "check", "score"])
+    ap.add_argument("--labeler", default="human", help="who labelled judge_labels.csv, recorded in the results")
+    ap.add_argument("--budget", type=float, default=0.5)
     args = ap.parse_args()
-    prepare() if args.step == "prepare" else score()
+    if args.step == "prepare":
+        prepare()
+    elif args.step == "check":
+        check()
+    else:
+        score(budget=args.budget, labeler=args.labeler)

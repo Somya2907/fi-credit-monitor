@@ -45,7 +45,7 @@ def rows():
     r = _load("judge")
     out.append(("Causal judge vs hand labels",
                 f"agreement {r['agreement']:.0%}, kappa {r['cohen_kappa']} (n={r['labeled']})" if r else "not run",
-                "" if r else "needs labels in reports/evals/judge_labels.csv"))
+                f"labels by {r.get('labeler', 'human')}" if r else "needs labels in reports/evals/judge_labels.csv"))
     r = _load("writer")
     if r:
         out.append(("Writer first drafts (before verification)",
