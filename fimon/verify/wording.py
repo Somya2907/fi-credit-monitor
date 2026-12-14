@@ -22,7 +22,9 @@ import re
 _TENOR = r"\d+[ymYM]"
 _TENOR_BEFORE = re.compile(rf"(?<![\w.~])({_TENOR})\b(?P<gap>[^\d;,]{{0,14}})$")
 _APPROX = r"(?:≈|~|about\s+|around\s+|roughly\s+|approx\.?\s+)"
-_TENOR_AFTER = re.compile(rf"^ \(?(?P<approx>{_APPROX})?({_TENOR})\b")
+# '$290.4mm 2y' or a tenor alone in brackets: '1.4 bp (≈1y)'. Not '+1 bp (1M through 1y)',
+# which opens a span.
+_TENOR_AFTER = re.compile(rf"^ (?:\((?P<approx>{_APPROX})?(?P<t1>{_TENOR})\)|(?P<t2>{_TENOR})\b)")
 
 # Direction verbs. P&L verbs apply to dollar amounts; move verbs to bp, %, x and counts.
 _PNL_UP = r"added|adds|gained|gains|contributed|contributes|earned|generat\w+"
@@ -56,7 +58,7 @@ def bound_tenor(before: str, after: str) -> str | None:
     """The tenor a number is written against: '$290.4mm 2y', '1.4 bp (≈1y)' or '3y fell 1 bp'.
     An approximate tenor ('≈1y', '~15y') comes back as '≈1y': it names the nearest bucket."""
     if m := _TENOR_AFTER.match(after):
-        return ("≈" if m["approx"] else "") + m[2].lower()
+        return ("≈" if m["approx"] else "") + (m["t1"] or m["t2"]).lower()
     if m := _TENOR_BEFORE.search(before):
         return m[1].lower()
     return None

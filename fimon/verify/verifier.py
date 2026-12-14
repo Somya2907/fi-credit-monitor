@@ -170,7 +170,10 @@ def _entity_matches(entity: str, label: str) -> bool:
     if _TENOR_KEY.fullmatch(entity) or _TENOR_KEY.fullmatch(label):
         return False
     words = {_singular(w) for w in entity.split()}
-    return bool(label) and all(_singular(w) in words for w in label.split())
+    parts = label.split()
+    if len(parts) >= 3 and len(parts[-1]) <= 2:
+        parts = parts[:-1]      # iShares cuts names at 34 characters: "CHARTER COMMUNICATIONS OPERATING L"
+    return bool(parts) and all(_singular(w) in words for w in parts)
 
 
 def _entity_key(text: str) -> str:
@@ -326,6 +329,18 @@ def verify_range(low: Claim, high: Claim, scope: list[str],
     return [Finding(replace(c, field=label), status, reason) for c in (low, high)]
 
 
+def _group_span(claim: Claim) -> tuple[float, float] | None:
+    """The tenors a group statement covers, when its clause names them. The clause is the only
+    one with a span, or the one that names the group ('belly and long end ... (2y through 30y);
+    the front end ... (1M through 1y)'). None when that is ambiguous."""
+    clauses = [c for c in re.split(r";|\bwhile\b|\bwhereas\b", claim.text) if wording.tenor_span(c)]
+    if len(clauses) > 1 and claim.entity:
+        words = [w for w in re.findall(r"[a-z]+", claim.entity.casefold()) if len(w) > 3 and w not in _TENOR_WORDS]
+        named = [c for c in clauses if words and all(w in c.casefold() for w in words)]
+        clauses = named if len(named) == 1 else []
+    return wording.tenor_span(clauses[0]) if len(clauses) == 1 else None
+
+
 def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[EvidenceValue]]) -> Finding | None:
     """A direction stated for a group ("front-end rates were unchanged") must hold for every
     field the group covers. None when the scope names fewer than two cited signed values."""
@@ -334,6 +349,16 @@ def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[Eviden
     fields = {f.casefold() for f in scope}
     values = [item for eid in claim.cited_evidence for item in evidence[eid]
               if item.field.casefold() in fields and _SIGNED_FIELD.search(item.field)]
+    if span := _group_span(claim):
+        # The text names the group's tenors ("fell 3–5 bp from 2y through 30y"): code sets the
+        # scope, from every cited field of the same kind inside the span.
+        families = {f.rsplit(".", 1)[0] for f in fields if "." in f}
+        in_span = [item for eid in claim.cited_evidence for item in evidence[eid]
+                   if _SIGNED_FIELD.search(item.field) and item.field.casefold().rsplit(".", 1)[0] in families
+                   and (y := wording.tenor_years(item.field.rsplit(".", 1)[-1])) is not None
+                   and span[0] - 1e-9 <= y <= span[1] + 1e-9]
+        if len(in_span) >= 2:
+            values = in_span
     if len(values) < 2:
         return None
     claim = replace(claim, field=f"group of {len(values)} fields")

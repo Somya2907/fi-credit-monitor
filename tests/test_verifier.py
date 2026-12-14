@@ -542,3 +542,41 @@ def test_unknown_ids_are_dropped_one_by_one(caplog):
     assert out.causal == [0]
     assert [u if isinstance(u, int) else (u.sentence, u.quantity) for u in out.unparsed] == [(1, "widened"), 1]
     assert "dropped 5 item(s)" in caplog.text and "directional sentence 40" in caplog.text
+
+
+@pytest.mark.parametrize("sentence, entity, scope, status", [
+    # live run 2026-12-11: a group scope that included the unchanged 4M, while the text names 2y-30y
+    ("- Yields fell 3–5 bp from 2y through 30y; corporate spreads widened 2.3 bp net of basis [E3].", "yields",
+     ["tenor_change_bp.4M", "tenor_change_bp.2Y", "tenor_change_bp.3Y", "tenor_change_bp.30Y"], "verified"),
+    ("The belly and long end rallied 3–5 bp (2y through 30y); the front end was little changed at −1 bp to +1 bp "
+     "(1M through 1y) [E3].", "belly and long end",
+     ["tenor_change_bp.4M", "tenor_change_bp.2Y", "tenor_change_bp.3Y", "tenor_change_bp.30Y"], "verified"),
+    # a false group claim stays caught when the span covers it
+    ("Yields fell from 1y through 30y [E3].", "yields", ["tenor_change_bp.1Y", "tenor_change_bp.3M"], "verified"),
+    ("Yields fell from 6M through 30y [E3].", "yields", ["tenor_change_bp.6M", "tenor_change_bp.2Y"], "mismatch"),
+    # two spans and the entity doesn't pick one: the extractor's scope stands
+    ("Yields fell (2y through 30y); rates rose (1M through 6M) [E3].", "rates",
+     ["tenor_change_bp.4M", "tenor_change_bp.2Y"], "mismatch"),
+])
+def test_group_scope_comes_from_the_named_tenor_span(sentence, entity, scope, status):
+    from fimon.verify.verifier import verify_group
+
+    claim = Claim(sentence, entity=entity, direction="down", cited_evidence=("E3",), kind="direction")
+    assert verify_group(claim, scope, _curve_and_basis()).status == status
+
+
+def test_truncated_issuer_label_matches():
+    from fimon.verify.verifier import _entity_key, _entity_matches
+
+    entity = _entity_key("Charter Communications Operating")
+    assert _entity_matches(entity, "CHARTER COMMUNICATIONS OPERATING L")
+    assert not _entity_matches(_entity_key("Charter"), "CHARTER COMMUNICATIONS OPERATING L")
+    assert not _entity_matches(_entity_key("Comcast Operating"), "CHARTER COMMUNICATIONS OPERATING L")
+
+
+def test_tenor_in_brackets_binds_only_when_alone():
+    from fimon.verify import wording
+
+    assert wording.bound_tenor("little changed at −1 bp to ", " (1M thr") is None
+    assert wording.bound_tenor("ranging from ", " (≈1y) t") == "≈1y"
+    assert wording.bound_tenor("x ", " (10y) [") == "10y"

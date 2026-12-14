@@ -222,6 +222,19 @@ monitor <-> tools  ->  writer  ->  verify  ->  publish
 
 **Live result (2026-12-14, December 11 brief).** Claude Opus 4.6 (monitor and writer) with Claude Sonnet 4.6 as the verifier, both on Bedrock, **published** in 108 s for $0.4196: 10 tool calls, one revision, and all 107 extracted claims verified in the final draft (numbers, directions, ranges, groups and causal statements). The first draft was sent back for one claim: "unchanged to +1 bp at the front end" was checked as *flat* across 1M–6M, and the 3M and 6M rose 1 bp. The revision gave each tenor separately.
 
+**Live runs with the Phase 5–6 checks (2026-12-14, December 11 data):**
+- **Run 1: blocked at the $0.60 cap.** It caught "fell 4–5 bp from 2y through 30y" again. Its other flags were false alarms, and one revision was lost to an extraction voided by a single item with no direction.
+- **Run 2: blocked.** Every extraction was voided by one out-of-range sentence id.
+- **Run 3: published** for $0.50 in 107 s, with one revision and 97/97 claims verified, run-health footer and slide included. Before it, the curve tool started returning precomputed ranges per curve segment, so the writer no longer reads min and max off the tenors. Its first draft gave the correct "3–5 bp".
+- **Fixes after each run:** each problem got a fix and a regression test:
+  - extraction items with no direction or an unknown id are dropped one at a time;
+  - a range's or group's tenor scope is taken from the tenors named in the text;
+  - "unchanged to +1 bp" is read as a range;
+  - approximate bucket tenors ("≈1y") match the nearest bucket;
+  - issuer names truncated by iShares still match.
+- **The revision in run 3:** all 5 of its first-draft flags came from the last two causes in that list (scope and truncated names), plus a tenor-binding regression that the same fixes introduced. All three were fixed after the run.
+- **Not yet measured:** the clean-draft false-alarm rate with these fixes.
+
 How it got there (eight live runs with this verifier, all on the same day's data):
 
 - **It catches real writer errors.** Opus 4.6 wrote "CMT yields fell 4–5 bp from 2y through 30y" in the first draft of 5 of the 9 live briefs. It is false: the 3y fell 3 bp. The earlier Phase 3 citation check **published it**, because both numbers appear in the cited entry. The Phase 4 verifier flagged it each of the 4 times it appeared, by checking every tenor in the range's scope. It also caught counts the writer made up ("seven issuers", "all three rules") and a yield move cited to the P&L entry instead of the curve entry.
