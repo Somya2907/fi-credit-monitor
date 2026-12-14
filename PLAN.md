@@ -11,7 +11,7 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
   - Accept: `reports/<date>/validation_summary.json` covers about 3,400 bonds, and `n_unpriced` is 0 or each unpriced bond is listed with a reason.
 - [x] **0.2 Review unexplained mismatches.** Open `validation_detail.csv` and filter `explanation == "unexplained"`. Look for patterns (sector, maturity, new issues, coupon rounding). Add a classifier rule only if a specific structure reproduces iShares' number, and add a test for it.
 - [x] **0.3 Portfolio-level check.** Add to `validate.py`: our LQD-only duration and average spread vs LQD's published fund-level effective duration and OAS (from the fund page or the `get-fund-document` API). Report the gap and explain it (G-spread vs OAS; the bullet model).
-- [ ] **0.4 Update README** with full-universe numbers (replace the sample block, but keep the sample/full labels). `git init` and make the first commit. Check that `data/` and `reports/` aren't tracked.
+- [x] **0.4 Update README** with full-universe numbers (replace the sample block, but keep the sample/full labels). `git init` and make the first commit. Check that `data/` and `reports/` aren't tracked.
 - [x] **0.5 Second snapshot.** Either run `fetch` again after the next business day's holdings post, or try the historical `get-fund-document?...asOfDate=` endpoint in CLAUDE.md to backfill the previous business day. Phase 1 needs two dates.
 
 ---
