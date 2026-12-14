@@ -37,4 +37,4 @@ Agent tools: `get_portfolio_summary`, `get_pnl_attribution`, `top_spread_movers`
 Records cost, tokens, latency (p50/p95), tool calls, loop guard (`recursion_limit`, max 12 tool calls, repeated-call stop), failures and the verifier pass rate. Every brief ends with a run-health footer.
 - [x] SQLite run log with p50/p95 cost and latency (`python -m fimon.cli runlog`), run-health footer, data-freshness check in the brief header
 - [x] One-slide summary (`summary.pptx`): numbers from tools, takeaways from verified brief bullets
-- [ ] LangSmith traces: wired with run metadata; needs a `LANGSMITH_API_KEY` to go live
+- [x] LangSmith traces: wired with run metadata; key added 2026-12-14 and traces sent (to be confirmed in the LangSmith UI)

@@ -1,0 +1,167 @@
+# Engine: validation, risk, attribution and credit
+
+Detail behind the [README](../README.md). Numbers are from the full universe (3,442 bonds) on 10–11 Dec 2026 unless labelled as sample.
+
+## Validation against iShares
+
+The engine recomputes yield-to-maturity and modified duration for every holding from its published price, coupon and maturity, then compares them with **iShares' own published analytics**.
+
+**Full universe: 3,442 bonds (all LQD + GOVT holdings, 11 Dec 2026)**
+
+| Metric | Result |
+|---|---|
+| Bonds priced | 3,442 of 3,442 (0 unpriced; only cash and the money-market sweep are excluded) |
+| Bonds where a bullet model reproduces iShares (YTM ±2bp **and** mod. duration ±0.05y) | **87.8%** (Treasuries **100.0%**, corporates 86.9%) |
+| Mean absolute error on matched bonds | **0.33bp** YTM, **0.0035y** duration |
+| Mismatches explained by a tested structure | 11.7% (breakdown below) |
+| Unexplained | **0.5%** (18 bonds, 0.56% of LQD weight) |
+
+| Classification | Bonds | Share | Test that reproduces iShares' number |
+|---|---:|---:|---|
+| match | 3,018 | 87.7% | Bullet model, YTM ±2bp and mod. duration ±0.05y |
+| match (STRIPS, vs effective duration) | 3 | 0.1% | iShares' mod. duration for zeros uses annual compounding |
+| explained: priced to call 1y before maturity | 365 | 10.6% | Bank fix-to-float / par-call bonds: duration to the call date within 0.10y |
+| explained: iShares YTM reflects prior-day price | 31 | 0.9% | Our yield at the **previous day's** published price matches iShares' YTM within 2bp |
+| explained: long first coupon (new issue) | 5 | 0.1% | Merging the short front stub into a long first coupon matches both YTM and duration |
+| explained: option-adjusted | 2 | 0.1% | Flagged optionality (effective–modified gap > 0.25y); *not reproduced* |
+| **unexplained** | **18** | **0.5%** | none (see below) |
+
+*Sample (186-bond stratified sample, 11 Dec 2026, used for offline work): 89.8% match, 0.35bp / 0.007y MAE, 1.6% unexplained. These were measured before the settlement fix described below.*
+
+**What the full run taught us:**
+- **iShares settles on the as-of date (T+0), not T+1.** Validating at T+0 halved the matched duration error (0.0072y → 0.0035y) and fixed every Treasury mismatch: on a short note at a deep discount, three days of pull-to-par (Friday trade, Monday settlement) are worth 2–4bp of yield. It also fixed bonds whose coupon falls between trade and T+1 settlement. Validation uses T+0; the risk engine keeps the T+1 street convention.
+- **iShares' YTM can lag its own price.** For 31 bonds from Japanese and Australian issuers (Westpac, SMFG, Nomura, BHP, Woodside…, plus Aflac, whose business is mostly in Japan), the price moved 0.09–0.37 points on 11 Dec while the published YTM did not; the previous day's price reproduces it. Checked against a backfilled 10 Dec snapshot.
+- **The 18 unexplained bonds stay unexplained.** For 11 of them (APAC issuers), iShares' YTM lies *between* our yields at the prior-day and current prices, which suggests an intermediate pricing time. For 3 (Rio Tinto 2051, SMFG 2043, US Bancorp 2034), the published price didn't change but iShares' YTM moved by 1–2bp. Neither pattern reproduces the benchmark, so both are diagnostic notes in `validation_detail.csv`, not explanations. US Bancorp, like HSBC's 2036 fix-to-float bond, is also about 1y off in duration, and neither a 1y nor a 2y call reproduces it. The other 3: Canadian Pacific's 2115 century bond (duration 0.9y off), Rio Tinto 2053 (+2.8bp), and Orange 8.5% 2031 (−47bp). A 9.00% coupon would reproduce Orange's YTM and duration (it is consistent with rating step-ups), but the file lists 8.50%, and we can't verify the step-up from our sources.
+
+**How mismatches are handled:** a mismatch is labelled *explained* only if a specific, testable structure reproduces iShares' number. For example, re-pricing a bank's fixed-to-float bond to a call date one year before maturity matches iShares' duration within 0.10y. Anything else stays *unexplained*. The bonds priced to call are re-modelled to their call date in the risk run, consistent with iShares.
+
+**Fund-level check: LQD, 10 Dec 2026** (iShares publishes fund analytics one business day behind holdings, so the check uses the backfilled 10 Dec snapshot)
+
+| Step | Effective duration |
+|---|---:|
+| Our bullet modified duration (to maturity, MV-weighted, 3,212 bonds) | 7.862 |
+| Model 365 fix-to-float / par-call bonds to their call date | −0.118 → 7.744 |
+| vs iShares' bond-level modified durations, MV-weighted | 7.743 |
+| iShares' option adjustment (bond-level modified → effective) | −0.086 → 7.657 |
+| Cash drag (0.9% cash and money market) | −0.069 → **7.588** |
+| **Published LQD effective duration** | **7.589** |
+
+The spread gap is only partly explained. Our MV-weighted z-spread (call-adjusted) is **104.6bp** against LQD's published **OAS of 100.8bp**: a 3.8bp gap. About 0.9bp would come from cash if the published OAS counts cash at zero spread (an assumption; iShares doesn't document this). The remaining ~2.9bp reflects model differences we can't separate with public data: OAS removes the value of embedded calls and is measured on BlackRock's Treasury curve, while ours is a z-spread on the bootstrapped CMT par curve. G-spread (vs the par yield at maturity) is 102.0bp bullet. Average YTM: ours 6.015% (bullet), published 6.01%. Details: `reports/<date>/fund_level_check.json`.
+
+**Internal consistency checks** (in `tests/`, no network):
+- Key-rate DV01s sum to full-revaluation parallel DV01 (within 1%)
+- Bucket hedge leaves zero residual DV01 in every hedge bucket
+- Price↔yield round-trip, analytic DV01 vs ±1bp reprice
+- Textbook cases: par bond yield = coupon; zero-coupon Macaulay duration = maturity
+- Positive convexity: gain at −100bp exceeds loss at +100bp
+- Real-bond regression tests for T+0 settlement, long first coupons, the stale-price rule (including a negative control) and the fund-level bridge
+- P&L attribution: components sum to the actual change within $1 per bond; a pure curve shift gives zero spread P&L; a pure Treasury-basis move is kept out of credit; coupons paid between the dates are counted; an unchanged market earns one weekend of carry
+
+## What it computes
+
+Model portfolio: **$600mm Treasuries (GOVT holdings) + $400mm IG corporates (LQD holdings)**. These are real bonds at real prices; only the position sizes are an assumption.
+
+| Output | Method |
+|---|---|
+| Yield, modified duration, convexity, DV01 | QuantLib, street conventions (30/360 corporates, Act/Act Treasuries, semiannual) |
+| Treasury curve | Treasury daily par curve bootstrapped to a log-linear discount curve |
+| Credit spreads | G-spread (vs interpolated par curve) and z-spread (vs zero curve) per bond |
+| CS01 | Spread sensitivity of corporate holdings |
+| Key-rate DV01 | Triangular bumps at 6m, 1, 2, 3, 5, 7, 10, 20 and 30y, with full revaluation |
+| Scenarios | ±100bp parallel, bear steepener, bull flattener, spreads +30%, risk-off; full revaluation, no duration approximations |
+| Hedge | Single 10y DV01 hedge, plus a 2/5/10/30y bucket hedge that neutralises each bucket |
+
+Full-universe output (3,442 bonds, 11 Dec 2026):
+```
+Portfolio 2026-12-11: MV $1,010mm | yield 5.35% | mod dur 6.45 | DV01 $651,414 | CS01 $313,326
+  rates +100bp       -61.61mm  (-6.10%)
+  rates -100bp       +70.14mm  (+6.95%)
+  bear steepener     -18.64mm  (-1.85%)
+  bull flattener     +19.68mm  (+1.95%)
+  spreads +30%       -10.30mm  (-1.02%)
+  risk-off           +12.42mm  (+1.23%)   <- Treasuries +17.6mm offset corporates -5.2mm
+  Bucket hedge (short face): 2y $291mm | 5y $326mm | 10y $258mm | 30y $169mm
+```
+Full-revaluation DV01 is $655,630, 0.65% above the analytic (yield-based) $651,414. That's expected: analytic DV01 shifts each bond's own yield, while full revaluation shifts the Treasury par curve and re-bootstraps it, holding z-spreads fixed.
+
+### What changed, and why (10 → 11 Dec 2026)
+
+`python -m fimon.cli changes --from 2026-12-10 --to 2026-12-11` attributes the day's P&L bond by bond, by full revaluation, with positions fixed at day-0 face (3,440 bonds held both days; 2 new LQD issues reported separately):
+
+| Component | P&L | What it is |
+|---|---:|---|
+| roll | +$0.443mm | Carry and roll-down: reprice at day 1 on an unchanged curve and spread, plus coupons received. A one-line check, yield × MV × 3/365, gives $0.444mm |
+| curve | +$2.909mm | CMT par curve moved: 2y −4bp, 5y −5bp, 10y −5bp, 30y −4bp (2s10s −1bp, 5s30s +1bp) |
+| basis | −$1.558mm | Actual Treasury prices moved less than CMT (by 1.4–3.0bp, by maturity) |
+| spread | −$0.706mm | Credit: corporate spreads widened 2.3bp (MV-weighted), net of the Treasury basis |
+| residual | −$0.0004 | Reconciliation: largest per-bond residual $0.002 |
+| **total** | **+$1.088mm** | Actual change in value, coupons included |
+
+**Why the basis term exists.** The Treasury's CMT curve and the holdings files price at different times and from different sources. On 11 Dec, GOVT bond yields fell 1–3bp less than CMT at every maturity, both from the published prices and from iShares' own YTMs. Without a basis term, that gap would show up as a 2bp cheapening of every Treasury and would double corporate spread widening (4.5bp vs CMT, 2.3bp net). With it, the Treasuries' leftover spread P&L is −$5.8k.
+
+The same command reports spread movers by issuer and sector, and relative value. For movers, each group counts bonds whose published analytics had a pricing-time issue in validation: 4 of 4 Woodside and 7 of 8 Nomura bonds among the "tightest" issuers, for example. Relative value fits z-spread against ln(duration) with a robust (Huber) regression, in two ways:
+- **vs sector:** 258 cheap / 68 rich. Without ratings in the data, these flags mostly pick out credit quality.
+- **vs the issuer's own curve:** 50 cheap / 97 rich, for issuers with at least 5 bonds. Credit quality is held fixed here, so flags point at the bond itself.
+
+Outputs: `reports/<date>/changes.json`, `attribution.csv`, `relative_value.csv`.
+
+### Credit fundamentals (11 Dec 2026 holdings)
+
+`python -m fimon.cli credit` maps LQD issuers to SEC filers and computes leverage and coverage from 10-K XBRL data, for the 40 largest issuers by weight.
+
+**Mapping.** All 528 LQD issuers are matched against SEC's `company_tickers.json` by normalised name. The 40 largest have a hand-checked override in `fimon/credit/issuer_map.csv` that records the CIK, whether the bond issuer is the filer itself or a subsidiary of it (e.g. T-Mobile USA → T-Mobile US, Charter Operating → Charter Communications), and the date it was checked. Results by share of LQD weight:
+
+| Method | Weight |
+|---|---:|
+| Hand-checked override | 47.89% |
+| Automatic exact name match (unchecked) | 30.78% |
+| Automatic fuzzy match ≥ 0.92 (unchecked) | 1.53% |
+| Not mapped | 18.53% |
+
+Unmapped issuers are listed, not guessed. In the top 40 only Paramount Skydance is unmapped: the candidate filer (Skydance Corp) has a different SEC title and its filings split the year at the merger.
+
+**Metrics** (latest full fiscal year from the 10-K, plus the prior year): total debt, EBITDA (operating income + D&A), debt/EBITDA, EBIT/interest, net debt and year-over-year changes. Each value records the XBRL tag used, the fiscal period, the filing date and the accession number. Ratios and changes name the metrics they're derived from. When the tags aren't there, the value is "not available", never estimated. Banks, brokers and finance companies (9 of the top 40) are excluded from these ratios, because debt funds their balance sheet.
+
+**Acceptance:** fundamentals for **20 of the top 20** non-financial issuers, and 28 of the 31 in the top 40. All 1,632 numbers in `credit.json` trace to a filing or to sourced inputs. Tests check this on a cached Merck companyfacts file and on synthetic edge cases; the full report was checked with the same walk.
+
+**Watchlist** (debt/EBITDA > 4x, EBIT/interest < 3x, or debt/EBITDA up more than 1x year over year):
+
+| Issuer | LQD weight | FY end | Debt / EBITDA | YoY change | EBIT / interest | z-spread | Rules hit |
+|---|---:|---|---:|---:|---:|---:|---|
+| Oracle | 2.03% | 2026-05-31 | 4.33x | +0.45x | 4.48x | 373bp | debt/EBITDA > 4x |
+| UnitedHealth | 1.24% | 2025-12-31 | 3.33x | +1.24x | 4.74x | 90bp | up > 1x YoY |
+| CVS Health | 0.86% | 2025-12-31 | 6.97x | +1.75x | 1.49x | 105bp | all three |
+| Intel | 0.75% | 2025-12-27 | 4.91x | n/a¹ | −2.03x | 170bp | > 4x; < 3x |
+| Boeing | 0.69% | 2025-12-31 | 8.68x | n/a¹ | 1.63x² | 108bp | > 4x; < 3x |
+| PG&E | 0.64% | 2025-12-31 | n/a³ | n/a³ | 1.57x | 133bp | < 3x |
+| Charter Communications | 0.61% | 2025-12-31 | 4.43x | +0.08x | 2.59x² | 247bp | > 4x; < 3x |
+
+¹ Prior-year EBITDA was negative, so prior leverage is "not meaningful". ² Cash interest paid, used as a proxy because the issuer doesn't tag interest expense; labelled as such in the output. ³ PG&E reports D&A under a company-specific tag, which SEC companyfacts doesn't serve.
+
+Not available in the top 40: Novartis (files under IFRS), Paramount Skydance (not mapped) and SpaceX (no full-year 10-K yet). Apple is partial: it stopped tagging interest expense after FY2023.
+
+The watchlist is a screen on reported numbers, not a credit opinion. The z-spread column puts it next to market pricing: the same flags come with spreads from 90bp (UnitedHealth) to 373bp (Oracle).
+
+Outputs: `reports/<date>/credit.json`, `issuer_map.csv`.
+
+## Limitations (full list)
+
+The README has a short version. This is the full list.
+
+- **Bullet model.** Embedded options are not modelled with a lattice. Bonds that the validator classifies as priced-to-call are re-modelled to that date. Other callables use yield-to-maturity analytics and are reported separately. The "option-adjusted" label (2 bonds) is a flag, not a reproduction.
+- **First-coupon structure is not in the data.** Off-cycle new issues pay either a short or a long first coupon, and the holdings file doesn't say which. The engine assumes a short stub; the validator identifies long first coupons only when that reproduces iShares (5 bonds), and the risk run doesn't re-model them (the effect is under 0.07y of duration on 5 bonds).
+- **Settlement.** Validation settles on the as-of date to match iShares; risk uses T+1. The difference is a few days of carry and accrued interest.
+- **Coupons rounded to 2dp by iShares.** Treasury coupons are restored exactly (multiples of 1/8). Corporate coupons cannot be, which causes small yield errors on a few bonds.
+- **G-spread / z-spread vs OAS.** Our spreads are not option-adjusted, and they're measured on the CMT par curve. Fund-level z-spread is 3.8bp above LQD's published OAS (10 Dec 2026); see the fund-level check.
+- **Bills on the curve.** Sub-1y par yields are treated as single-cash-flow instruments; the 1.5-month point is dropped because it duplicates the 2-month pillar.
+- **Vendor prices and timing.** iShares prices are third-party vendor prices. For some Asia-Pacific issuers, the published YTM reflects a different (earlier) price than the published price; see the validation results.
+- **Position sizes** in the model portfolio are an assumption; bonds, prices and weights within each fund are real.
+- **Treasury basis.** The curve is the CMT par curve, not one fitted to the Treasuries held. Attribution measures how actual Treasury prices moved relative to CMT (bucket medians by maturity) and keeps that out of credit. Static spread levels are still quoted vs CMT.
+- **Issuer grouping is approximate.** Movers and issuer-curve relative value group bonds by a cleaned-up holding name (iShares truncates names at 34 characters). Only the top 40 issuers have a hand-checked SEC mapping. The automatic name matches (see the credit mapping table) are not checked.
+- **Credit fundamentals are annual and US GAAP only.** They come from the latest 10-K (10-Q data is not used yet), so they can be up to a year old. IFRS filers (e.g. Novartis) and company-specific XBRL tags (e.g. PG&E's D&A) give "not available". For subsidiary issuers the ratios are the parent's consolidated figures.
+- **Claim extraction and causal review depend on model judgments.** Numeric, unit, direction, range, group and mixed-basis comparisons run in code. The extractor chooses each claim's field and scope, and the entailment judge is lenient on wording: it passed an unsupported superlative, a scope overstatement and a driver swapped inside a scenario description. Superlatives are checked in code, but only within the cited records, so a wider claim ("LQD's largest issuer" from the watchlist alone) passes. The judge was calibrated against labels from two LLM reviewers, not a human.
+- **Tool timeouts can't kill a running computation.** Python threads can't be stopped: a timed-out tool is reported as failed, and its result is discarded when it finishes.
+- **Debt and interest definitions vary by filer.** Total debt uses the combined debt tag where it's filed, otherwise long-term plus current debt; leases are included only if the filer tags them that way. Where interest expense isn't tagged, cash interest paid is used and labelled as a proxy.
+- **Relative value has no ratings.** Sector flags mostly reflect credit quality; issuer-curve flags also catch structural differences (e.g. subordinated vs senior bank bonds) and low-coupon long bonds. Robust σ is floored at 5bp so quote noise isn't flagged. These are prompts to look, not trade signals.
+- **One-day attribution includes pricing-time noise.** For bonds whose published analytics lag their price (see validation), day-over-day spread changes partly reflect when each day's price was struck.
+
