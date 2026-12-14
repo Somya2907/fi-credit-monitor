@@ -172,7 +172,9 @@ def get_curve_change(st: EngineState) -> dict:
     return {"from": st.prev.isoformat(), "to": st.as_of.isoformat(), "curve": "Treasury CMT par yields",
             "tenor_change_bp": {k: _r(v, 1) for k, v in c["tenor_change_bp"].items()},
             "level_day0_pct": c["level_day0_pct"], "level_day1_pct": c["level_day1_pct"],
-            **{k: {kk: _r(vv, 1) for kk, vv in c[k].items()} for k in ("2s10s", "5s30s") if k in c}}
+            **{k: {kk: _r(vv, 1) for kk, vv in c[k].items()} for k in ("2s10s", "5s30s") if k in c},
+            "change_range_bp": {seg: {"covers": r["covers"], "min_bp": _r(r["min_bp"], 1), "max_bp": _r(r["max_bp"], 1)}
+                                for seg, r in c["change_range_bp"].items()}}
 
 
 def run_scenario(st: EngineState, name: str | None = None, rate_shifts_bp: dict | None = None,

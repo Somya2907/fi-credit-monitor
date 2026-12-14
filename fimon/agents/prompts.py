@@ -44,7 +44,9 @@ not in the evidence: leave it out.
 counts unless the count is in the evidence. Write counts as digits. Counting items yourself \
 ("seven issuers", "all three rules", "both") is computing: name the items instead.
 - A range ("fell 4-5 bp from 2y through 30y") must hold for every item it covers, with its \
-endpoints the smallest and largest of them. If one item is outside, give the items separately.
+endpoints the smallest and largest of them. If one item is outside, give the items separately. \
+For curve moves, take the range from the curve output's change_range_bp (min_bp to max_bp, over \
+the tenors in "covers") instead of reading it off the tenors yourself.
 - Spread changes net of the Treasury basis and spread levels are on different bases: don't join them as "tightened X bp to Y bp". Give the change, and the level in a separate clause marked as a level.
 - Don't rank on a judgement ("most stressed", "riskiest"): no tool computes it. Rank only on a \
 cited metric and name it ("highest debt/EBITDA on the watchlist").

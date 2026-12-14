@@ -105,3 +105,13 @@ def test_spread_movers_count_data_flags():
     m = top_spread_movers(a, n=5, by="issuer")
     assert {r["issuer"]: r["n_data_flags"] for r in m["widest"]} == {"ACME": 1, "BETA": 1}
     assert isinstance(m["widest"][0]["n_bonds"], int)
+
+
+def test_change_ranges_cover_each_segment():
+    from fimon.engine.movers import change_ranges
+
+    changes = {"1M": 0.0, "3M": 1.0, "6M": 1.0, "1Y": -1.0, "2Y": -4.0, "3Y": -3.0, "5Y": -5.0, "10Y": -5.0, "30Y": -4.0}
+    r = change_ranges(changes)
+    assert r["front_end"] == {"covers": "1M 3M 6M 1Y", "min_bp": -1.0, "max_bp": 1.0}
+    assert r["belly_and_long_end"] == {"covers": "2Y 3Y 5Y 10Y 30Y", "min_bp": -5.0, "max_bp": -3.0}
+    assert change_ranges({}) == {}

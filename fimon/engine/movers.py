@@ -87,4 +87,24 @@ def curve_change(par0: dict[float, float], par1: dict[float, float]) -> dict:
         if all(k in a and k in b for k in (lo, hi)):
             out[name] = {"day0_bp": round(slope(a, lo, hi), 2), "day1_bp": round(slope(b, lo, hi), 2),
                          "change_bp": round(slope(b, lo, hi) - slope(a, lo, hi), 2)}
+    out["change_range_bp"] = change_ranges(out["tenor_change_bp"])
+    return out
+
+
+# Segments for precomputed ranges. Names avoid tenor labels so a single-tenor claim ("2y fell
+# 5 bp") can't match a range endpoint.
+CURVE_SEGMENTS = {"front_end": ("1M", "2M", "3M", "4M", "6M", "1Y"),
+                  "belly_and_long_end": ("2Y", "3Y", "5Y", "7Y", "10Y", "20Y", "30Y")}
+
+
+def change_ranges(changes: dict[str, float]) -> dict:
+    """Smallest and largest change in each curve segment, so a writer quoting a range across
+    tenors cites it instead of reading min and max itself (a recurring error: '4-5 bp from 2y
+    through 30y' when the 3y fell 3)."""
+    out = {}
+    for name, tenors in CURVE_SEGMENTS.items():
+        vals = [changes[t] for t in tenors if t in changes]
+        if vals:
+            out[name] = {"covers": " ".join(t for t in tenors if t in changes),
+                         "min_bp": round(min(vals), 2), "max_bp": round(max(vals), 2)}
     return out
