@@ -358,7 +358,9 @@ def test_graph_marks_the_monitor_tail_and_reuses_writer_evidence(state):
 
 # --------------------------------------------------------------------------- config + rendering
 def test_config_requires_model_and_prices(monkeypatch):
+    import fimon.data.sources  # noqa: F401  (loads .env first, so the deletes below stick)
     from fimon.agents.llm import ConfigError, LLMConfig
+    monkeypatch.delenv("LLM_COST_CAP_USD", raising=False)
     monkeypatch.setenv("LLM_MODEL", "")
     with pytest.raises(ConfigError, match="LLM_MODEL"):
         LLMConfig.from_env()

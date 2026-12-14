@@ -34,7 +34,8 @@ Gains and widening are up. Losses and tightening are down. A rate or Treasury ra
 a widening loses money, so its P&L field has the opposite sign. Omit null fields. For the two endpoints of a range such
 as "4–5 bp", also give scope: every field of the cited entries the range describes (for
 "from 2y through 30y", each tenor field from 2y to 30y; for "across maturities", every
-maturity field), the same list on both endpoints.
+maturity field), the same list on both endpoints. Give the same scope for a bound such as
+"≤1 bp at every tenor" or "no more than 1 bp".
 * directional: objects with sentence (its ID), field, entity, direction. Include changes
 stated without a numeric magnitude or changes described by "rose to" and similar phrases.
 When the subject is a group ("front-end rates", "the long end", "all sectors"), also give
@@ -148,6 +149,7 @@ _NUMBER_WORD = re.compile(
     r"dozens?|both|half|twice|double|triple|single|several|couple|pair|handful)\b", re.IGNORECASE)
 _WIDEN = re.compile(r"\b(?:widen\w*|wider|cheapen\w*|cheaper)\b", re.IGNORECASE)
 _TIGHTEN = re.compile(r"\b(?:tighten\w*|tighter|richen\w*|richer)\b", re.IGNORECASE)
+_GENERIC_LABELS = {"treasury", "corporate", "total", "portfolio", "govt", "lqd"}
 _MOVES = {"spread", "basi", "yield"}         # singular forms: _singular("basis") is "basi"
 
 
@@ -221,6 +223,9 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
         words = {_singular(w) for w in _entity_key(claim.entity or "").split()} & _MOVES
         own = [item for item in cited if item.unit == "bp" and _SIGNED_FIELD.search(item.field)
                and words & {_singular(w) for w in re.split(r"[._]", item.field.casefold())}]
+        # A credit spread move is the change net of the Treasury basis; the raw change vs
+        # the CMT curve is not a credit move (CLAUDE.md), so it does not vote.
+        own = [item for item in own if "net" in item.field] or own
         # The sentence's own move word decides when it is unambiguous ("cheapening" is up even
         # if the extractor said "down" for the loss). Otherwise "down" may describe the P&L or
         # the move, and either consistent reading is accepted.
@@ -251,7 +256,7 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
 
 
 def verify_range(low: Claim, high: Claim, scope: list[str],
-                 evidence: dict[str, list[EvidenceValue]]) -> list[Finding] | None:
+                 evidence: dict[str, list[EvidenceValue]], bound: bool = False) -> list[Finding] | None:
     """A range ("fell 4–5 bp from 2y through 30y") holds only if every value in its scope lies
     inside it and its endpoints are the smallest and largest of them. None when the scope
     names fewer than two cited values: the endpoints are then checked one by one."""
@@ -260,13 +265,15 @@ def verify_range(low: Claim, high: Claim, scope: list[str],
     fields = {f.casefold() for f in (scope or (low.field or "", high.field or "")) if f}
     values = [item for eid in low.cited_evidence for item in evidence[eid]
               if item.field.casefold() in fields and (not low.unit or item.unit == low.unit)]
-    if len(values) < 2:
+    if len(values) < (1 if bound else 2):
         return None
     numbers = [(c.number or "").replace(",", "").lstrip("$") for c in (low, high)]
     lo, hi = low.value, high.value
     direction = low.direction or high.direction
     observed = [item.value for item in values]
-    if not any(n.startswith(("-", "−", "+")) for n in numbers):
+    if bound:
+        observed, direction = [abs(v) for v in observed], None     # "≤1 bp": a bound on the size
+    elif not any(n.startswith(("-", "−", "+")) for n in numbers):
         if direction == "down":
             lo, hi = -hi, -lo
         elif direction is None:
@@ -280,7 +287,7 @@ def verify_range(low: Claim, high: Claim, scope: list[str],
     if outside:
         item, v = outside[0]
         status, reason = "mismatch", f"{item.field} = {item.value} is outside the claimed range"
-    elif abs(min(observed) - lo) > tol or abs(max(observed) - hi) > tol:
+    elif not bound and (abs(min(observed) - lo) > tol or abs(max(observed) - hi) > tol):
         status, reason = "mismatch", ("The range endpoints are not the smallest and largest values in its scope "
                                       f"({min(observed)} to {max(observed)})")
     else:
@@ -326,8 +333,12 @@ def _check(claim: Claim, candidates: list[EvidenceValue], cited: list[EvidenceVa
             matched = candidates    # "CMT", "Treasury yields": the curve itself, not a record
         elif _TENOR_KEY.fullmatch(entity):
             matched = [item for item in candidates if any(_entity_key(label) == entity for label in item.entities)]
-        elif hinted and not any(_identities(item) for item in candidates):
-            matched = candidates    # a descriptive subject ("the portfolio") of an aggregate field
+        elif hinted and all(_entity_key(label) in _GENERIC_LABELS for item in candidates
+                            for label in _identities(item)) and not any(
+                _entity_matches(entity, label) for item in cited for label in _identities(item)):
+            # A descriptive subject ("the portfolio", "the risk-off scenario") of an aggregate
+            # or asset-type field. Issuer and sector records stay strict.
+            matched = candidates
         else:
             matched = [item for item in candidates
                        if any(_entity_matches(entity, label) for label in _identities(item))]
@@ -426,6 +437,12 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             continue
         context = contexts[idx]
         claim = replace(claim, field=context.field, entity=context.entity, direction=context.direction)
+        if claim.range_part == "max":
+            bounded = verify_range(replace(claim, value=0.0, number="0"), claim, context.scope, evidence,
+                                   bound=True)
+            if bounded:
+                findings.extend(bounded[1:])
+                continue
         if (claim.range_part == "low" and idx + 1 < len(anchors) and anchors[idx + 1][0] == line
                 and idx + 1 in contexts):
             other = contexts[idx + 1]

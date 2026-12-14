@@ -28,6 +28,8 @@ _NUMBER = re.compile(
     re.IGNORECASE,
 )
 _RANGE_DASH = re.compile(r"(?<=\d)-(?=\d)")
+_BOUND_BEFORE = re.compile(r"(?:≤|<=|<|\bno more than|\bat most|\bup to|\bwithin|\bless than|\bunder)\s*$",
+                           re.IGNORECASE)
 _DURATION_BEFORE = re.compile(r"\bduration\b[^\d.!?;]{0,30}$", re.IGNORECASE)
 _DURATION_AFTER = re.compile(r"^[\s-]*(?:modified\s+|effective\s+)?duration\b", re.IGNORECASE)
 _CAUSE = re.compile(
@@ -49,7 +51,7 @@ class Claim:
     field: str | None = None
     number: str | None = None
     kind: Literal["numeric", "direction", "causal"] = "numeric"
-    range_part: Literal["low", "high"] | None = None    # an endpoint of "4–5 bp"
+    range_part: Literal["low", "high", "max"] | None = None   # "4–5 bp" endpoints; "≤1 bp" is a max
 
 
 class NumericContext(BaseModel):
@@ -130,6 +132,18 @@ def extract_numbers(text: str) -> list[Claim]:
     body = re.sub(r"(?<![\w.])–(?=\$?\d)", "−", body)    # "–2.03x": an en dash used as a minus sign
     matches = list(_NUMBER.finditer(body))
     claims, ranged = [], set()
+
+    def range_gap(index: int) -> bool:
+        """'4–5 bp', '0 to 1 bp' (the first number has no unit; '1 bp to 14 bp' is a move to a
+        level) and 'between 0 bp and 1 bp'."""
+        if index + 1 >= len(matches):
+            return False
+        match, nxt = matches[index], matches[index + 1]
+        gap = body[match.end():nxt.start()].strip().lower()
+        if gap == "–" or (gap == "to" and not match["suffix"]):
+            return True
+        return gap == "and" and bool(re.search(r"\bbetween\s*$", body[:match.start()], re.IGNORECASE))
+
     for index, match in enumerate(matches):
         suffix = (match["suffix"] or "").lower()
         currency = bool(match["dollar"])
@@ -139,19 +153,21 @@ def extract_numbers(text: str) -> list[Claim]:
             )
             if not short_duration:
                 continue
-        if not suffix and index + 1 < len(matches):
+        if range_gap(index):
             next_number = matches[index + 1]
-            if body[match.end():next_number.start()].strip() == "–":
+            if not suffix:
                 suffix = (next_number["suffix"] or "").lower()
                 currency = currency or bool(next_number["dollar"])
-                ranged.add(index + 1)
+            ranged.add(index + 1)
         amount = float(match["amount"].replace(",", ""))
         if (match["sign"] or match["currency_sign"]) in ("-", "−"):
             amount = -amount
-        if index + 1 < len(matches) and body[match.end():matches[index + 1].start()].strip() == "–":
+        if index + 1 in ranged and range_gap(index):
             part = "low"
+        elif index in ranged:
+            part = "high"
         else:
-            part = "high" if index in ranged else None
+            part = "max" if _BOUND_BEFORE.search(body[:match.start()]) else None
         claims.append(Claim(text, amount, _unit(suffix, currency), cited_evidence=citations(text),
                             number=match[0].strip(), range_part=part))
     return claims

@@ -347,3 +347,53 @@ def test_group_direction_holds_for_every_member(sentence, direction, scope, stat
          "direction": direction, "scope": scope}]})
     findings, _ = verify_draft(sentence, led, invoke)
     assert [f.status for f in findings] == [status]
+
+
+def test_worded_ranges_and_bounds_are_parsed():
+    parts = lambda t: [(c.value, c.unit, c.range_part) for c in extract_numbers(t)]
+    assert parts("Yields moved 0 to 1 bp [E1].") == [(0, "bp", "low"), (1, "bp", "high")]
+    assert parts("Yields moved between 0 bp and 1 bp [E1].") == [(0, "bp", "low"), (1, "bp", "high")]
+    assert parts("2s10s narrowed 1 bp to 14 bp [E1].") == [(1, "bp", None), (14, "bp", None)]
+    assert parts("Moves of ≤1 bp at every tenor [E1].") == [(1, "bp", "max")]
+    assert parts("Yields moved no more than 1 bp [E1].") == [(1, "bp", "max")]
+
+
+FLAT_CURVE = {"tenor_change_bp": {"6M": 0.0, "1Y": 0.0, "3Y": 1.0, "10Y": 1.0, "30Y": -1.0, "2M": 3.0}}
+FROM_6M = [f"tenor_change_bp.{t}" for t in ("6M", "1Y", "3Y", "10Y", "30Y")]
+
+
+@pytest.mark.parametrize("sentence,scope,status", [
+    ("Moves were ≤1 bp at every tenor from 6M outward [E1].", FROM_6M, "verified"),       # live false alarm
+    ("Moves were ≤1 bp at every tenor [E1].", FROM_6M + ["tenor_change_bp.2M"], "mismatch"),   # 2M moved 3
+    ("Yields moved no more than 1 bp from 6M to 30y [E1].", FROM_6M, "verified"),
+    ("Yields moved between 0 bp and 1 bp from 6M to 30y [E1].", FROM_6M, "verified"),
+    ("Yields moved between 0 bp and 2 bp from 6M to 30y [E1].", FROM_6M, "mismatch"),     # max is 1, not 2
+])
+def test_bounds_and_worded_ranges_cover_their_scope(sentence, scope, status):
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, FLAT_CURVE)
+    n = len(extract_numbers(sentence))
+    invoke, _ = invoke_responses({"numeric": [{"anchor": i, "field": "tenor_change_bp.6M", "scope": scope}
+                                              for i in range(n)], "directional": [], "causal": []})
+    findings, _ = verify_draft(sentence, led, invoke)
+    assert {f.status for f in findings} == {status}
+
+
+def test_descriptive_subject_of_asset_type_field_but_not_of_issuer_record(evidence):
+    scenario = Claim("The risk-off scenario gives Treasuries +$17.58mm", 17.58, "usd_mm", "risk-off scenario",
+                     None, ("E7",), "pnl_by_asset_type_usd_mm.treasury")
+    assert verify_claim(scenario, evidence).status == "verified"
+    issuer = Claim("Zeta widened 4.48 bp", 4.48, "bp", "Zeta Holdings", "up", ("E1",), "widest.change_bp")
+    assert verify_claim(issuer, evidence).status == "mismatch"
+
+
+@pytest.mark.parametrize("text,status", [("Credit spreads widened, a loss [E1].", "verified"),
+                                         ("Credit spreads tightened, a loss [E1].", "mismatch")])
+def test_credit_spread_direction_uses_the_net_of_basis_change(text, status):
+    led = EvidenceLedger()
+    led.record("get_pnl_attribution", {}, {"portfolio": {"spread_usd_mm": -0.67},
+                                           "corp_spread_change_bp": {"net_of_treasury_basis": 2.1, "vs_cmt": -1.6}})
+    evidence = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = Claim(text, entity="credit spread", direction="up", cited_evidence=("E1",),
+                  field="portfolio.spread_usd_mm", kind="direction")
+    assert verify_claim(claim, evidence).status == status
