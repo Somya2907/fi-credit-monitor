@@ -245,6 +245,7 @@ def main(argv=None):
     ap.add_argument("--clean-runs", type=int, default=2, help="verification passes of each clean brief")
     ap.add_argument("--budget", type=float, default=3.0, help="USD cap for this evaluation")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--out", default="verifier", help="results file name under evals/results/")
     args = ap.parse_args(argv)
 
     guard = RunGuard(0, 0, cost_cap_usd=args.budget, max_tool_calls=0)
@@ -276,6 +277,7 @@ def main(argv=None):
                 totals[row["kind"]]["caught"] += row["caught"]
                 totals[row["kind"]]["caught_not_flagged_clean"] += row["caught"] and not row["flagged_when_clean"]
                 totals[row["kind"]]["n_not_flagged_clean"] += not row["flagged_when_clean"]
+            (PRIVATE / "inject_progress.txt").write_text(f"{case} copy {copy}: ${guard.cost_usd:.4f}\n")
             print(f"{case} copy {copy}: {sum(r['caught'] for r in result['errors'])}/{len(result['errors'])} caught, "
                   f"{result['collateral_flags']} collateral flags, ${guard.cost_usd:.2f} so far")
 
@@ -298,9 +300,9 @@ def main(argv=None):
         "minutes": round((time.monotonic() - t0) / 60, 1),
     }
     RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "verifier.json").write_text(json.dumps(summary, indent=1))
+    (RESULTS / f"{args.out}.json").write_text(json.dumps(summary, indent=1))
     PRIVATE.mkdir(parents=True, exist_ok=True)
-    (PRIVATE / "verifier_details.json").write_text(json.dumps(details, indent=1, ensure_ascii=False))
+    (PRIVATE / f"{args.out}_details.json").write_text(json.dumps(details, indent=1, ensure_ascii=False))
     print(json.dumps(summary, indent=1))
     return summary
 

@@ -97,3 +97,28 @@ def test_verb_sets_the_direction_of_an_unsigned_range(ledger):
                {"anchor": 1, "field": "", "direction": "down", "scope": scope}]
     assert run(ledger, sentence, numeric) == {"mismatch"}
     assert run(ledger, sentence.replace("rose", "fell"), numeric) == {"verified"}
+
+
+def test_directional_basis_claim_with_move_word_does_not_crash_and_reads_the_word(ledger):
+    """Live crash (set of lists), and 'cash prices richened' read as prices up."""
+    def invoke(stage, messages):
+        if stage == "claim_extraction":
+            return AIMessage(json.dumps({"numeric": [], "causal": [], "directional": [
+                {"sentence": 0, "field": "treasury_basis_bp_by_maturity_y.0.949", "entity": "Treasury cash prices",
+                 "direction": "up"}]}))
+        return AIMessage(json.dumps({"judgments": []}))
+    findings, _ = verify_draft("Treasury cash prices cheapened versus CMT [E1].", ledger, invoke)
+    assert {f.status for f in findings} == {"verified"}
+    findings, _ = verify_draft("Treasury cash prices richened versus CMT [E1].", ledger, invoke)
+    assert {f.status for f in findings} == {"mismatch"}
+
+
+def test_basis_phrase_ignores_the_net_of_basis_spread_field(ledger):
+    """Clean false alarm: 'basis richening' was checked against corp_spread_change_bp.net_of_treasury_basis."""
+    led = EvidenceLedger()
+    led.record("get_pnl_attribution", {}, {"corp_spread_change_bp": {"net_of_treasury_basis": 2.1},
+                                           "treasury_basis_bp_by_maturity_y": {"0.9": -1.5, "8.7": -4.6}})
+    def invoke(stage, messages):
+        return AIMessage(json.dumps({"numeric": [], "directional": [], "causal": []}))
+    findings, _ = verify_draft("Treasury basis richened across the curve [E1].", led, invoke)
+    assert {f.status for f in findings} == {"verified"}

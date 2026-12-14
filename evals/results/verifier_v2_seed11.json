@@ -1,0 +1,55 @@
+{
+ "verifier_model": "bedrock:global.anthropic.claude-sonnet-4-6",
+ "cases": [
+  "2026-12-11",
+  "2026-12-10"
+ ],
+ "copies_per_case": 4,
+ "seed": 11,
+ "errors_injected": 76,
+ "errors_caught": 70,
+ "catch_rate": 0.921,
+ "by_type": {
+  "fabricated_cause": {
+   "n": 16,
+   "caught": 16,
+   "catch_rate": 1.0,
+   "catch_rate_excluding_clean_flagged": 1.0
+  },
+  "flipped_direction": {
+   "n": 16,
+   "caught": 14,
+   "catch_rate": 0.875,
+   "catch_rate_excluding_clean_flagged": 0.867
+  },
+  "swapped_entity": {
+   "n": 16,
+   "caught": 13,
+   "catch_rate": 0.812,
+   "catch_rate_excluding_clean_flagged": 0.812
+  },
+  "wrong_number": {
+   "n": 16,
+   "caught": 16,
+   "catch_rate": 1.0,
+   "catch_rate_excluding_clean_flagged": 1.0
+  },
+  "wrong_tenor": {
+   "n": 12,
+   "caught": 11,
+   "catch_rate": 0.917,
+   "catch_rate_excluding_clean_flagged": 0.889
+  }
+ },
+ "clean": {
+  "verification_passes": 4,
+  "claims": 448,
+  "flagged": 7,
+  "false_alarm_rate_per_claim": 0.0156,
+  "briefs_with_any_false_alarm": 3
+ },
+ "collateral_flags_in_injected_copies": 11,
+ "cost_usd": 1.4569,
+ "llm_calls": 24,
+ "minutes": 5.5
+}

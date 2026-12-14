@@ -219,7 +219,7 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
     if claim.kind == "direction" and not any(_SIGNED_FIELD.search(item.field) for item in named):
         named = []              # a direction is checked against change fields, never a level
     if claim.kind == "direction" and named and all(item.unit == "bp" for item in named):
-        moves = {kind_dir for _, *kind_dir in wording.move_phrases(claim.text)}
+        moves = {(kind, direction) for _, kind, direction in wording.move_phrases(claim.text)}
         if len({d for _, d in moves}) == 1 and {_singular(w) for w in _entity_key(claim.entity or "").split()} & (
                 _MOVES | {"cash", "price"}):
             claim = replace(claim, direction=next(iter(moves))[1])   # "cash prices richened" is down
@@ -400,7 +400,7 @@ def _wording_findings(lines: list[str], evidence: dict[str, list[EvidenceValue]]
                 fields = [i for i in cited if i.unit == "bp" and "corp_spread_change" in i.field]
                 fields = [i for i in fields if "net" in i.field] or fields
             else:
-                fields = [i for i in cited if i.unit == "bp" and "basis" in i.field and _SIGNED_FIELD.search(i.field)]
+                fields = [i for i in cited if i.unit == "bp" and "treasury_basis_bp" in i.field]
             if not fields:
                 continue        # the cited entries do not measure this move; the extractor's claims cover it
             claim = Claim(line, entity=phrase, direction=direction, cited_evidence=citations(line),
@@ -506,7 +506,7 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             holders = [i for i, line in enumerate(lines) if quantity.casefold() in line.casefold()]
             if holders and all(_covered(quantity, lines[i], anchored.get(i, set())) for i in holders):
                 continue
-            words = [w for w in _NUMBER_WORD.findall(quantity)] + re.findall(r"\d+", quantity)
+            words = _NUMBER_WORD.findall(quantity)     # digits in the brief are always anchored by code
             if not holders and not any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", lines[idx], re.IGNORECASE)
                                        for w in words):
                 continue        # a quote whose quantity is not in the brief at all: an extractor error
