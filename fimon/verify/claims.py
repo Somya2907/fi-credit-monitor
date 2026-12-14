@@ -63,10 +63,11 @@ class NumericContext(BaseModel):
 
 class DirectionContext(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    field: str
+    field: str = ""
     sentence: int
     entity: str | None = None
     direction: Direction
+    scope: list[str] = Field(default_factory=list)   # a group ("the front end"): every field it covers
 
 
 class UnparsedQuantity(BaseModel):

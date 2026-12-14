@@ -328,3 +328,22 @@ def test_skipped_anchor_fails_alone_and_wrong_citation_is_named(ledger):
     assert [f.status for f in findings] == ["verified", "unsupported", "mismatch"]
     assert "no interpretation" in findings[1].reason
     assert "the cited entries (E4) have no field tenor_change_bp.10Y" in findings[2].reason
+
+
+@pytest.mark.parametrize("sentence,direction,scope,status", [
+    # live false negative: published as verified, but 3M and 6M rose 1 bp and 1y fell 1 bp
+    ("Front-end rates were unchanged [E1].", "flat", ["tenor_change_bp.1M", "tenor_change_bp.3M",
+                                                      "tenor_change_bp.1Y"], "mismatch"),
+    ("The long end fell [E1].", "down", ["tenor_change_bp.10Y", "tenor_change_bp.20Y",
+                                         "tenor_change_bp.30Y"], "verified"),
+    ("The 30y fell [E1].", "down", [], "verified"),       # no group: the field alone
+])
+def test_group_direction_holds_for_every_member(sentence, direction, scope, status):
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, {"tenor_change_bp": {
+        "1M": 0.0, "3M": 1.0, "1Y": -1.0, "10Y": -5.0, "20Y": -5.0, "30Y": -4.0}})
+    invoke, _ = invoke_responses({"numeric": [], "causal": [], "directional": [
+        {"sentence": 0, "field": "tenor_change_bp.1M" if "Front" in sentence else "tenor_change_bp.30Y",
+         "direction": direction, "scope": scope}]})
+    findings, _ = verify_draft(sentence, led, invoke)
+    assert [f.status for f in findings] == [status]

@@ -37,6 +37,9 @@ as "4–5 bp", also give scope: every field of the cited entries the range descr
 maturity field), the same list on both endpoints.
 * directional: objects with sentence (its ID), field, entity, direction. Include changes
 stated without a numeric magnitude or changes described by "rose to" and similar phrases.
+When the subject is a group ("front-end rates", "the long end", "all sectors"), also give
+scope: every field of the cited entries the group covers (the front end is each tenor up to
+1y; the long end 10y and beyond).
 Select a change field rather than a level field. Omit directions already captured by a
 numeric anchor. For a range with two quoted endpoints, identify each endpoint's field.
 * causal: sentence IDs that state a cause, attribution, driver or analytical explanation.
@@ -285,6 +288,23 @@ def verify_range(low: Claim, high: Claim, scope: list[str],
     return [Finding(replace(c, field=label), status, reason) for c in (low, high)]
 
 
+def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[EvidenceValue]]) -> Finding | None:
+    """A direction stated for a group ("front-end rates were unchanged") must hold for every
+    field the group covers. None when the scope names fewer than two cited signed values."""
+    if not claim.cited_evidence or any(eid not in evidence for eid in claim.cited_evidence):
+        return None
+    fields = {f.casefold() for f in scope}
+    values = [item for eid in claim.cited_evidence for item in evidence[eid]
+              if item.field.casefold() in fields and _SIGNED_FIELD.search(item.field)]
+    if len(values) < 2:
+        return None
+    claim = replace(claim, field=f"group of {len(values)} fields")
+    for item in values:
+        if _direction(item.value) != claim.direction:
+            return Finding(claim, "mismatch", f"{item.field} = {item.value} does not move {claim.direction}")
+    return Finding(claim, "verified", f"All {len(values)} fields of the group move {claim.direction}")
+
+
 def _identities(item: EvidenceValue) -> list[str]:
     """Labels that name a record (issuer, ticker, sector, asset type); tenor aliases are not."""
     return [label for label in item.entities if not _TENOR_KEY.fullmatch(_entity_key(label))]
@@ -439,7 +459,7 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
         line = lines[context.sentence]
         claim = Claim(line, entity=context.entity, direction=context.direction, cited_evidence=citations(line),
                       field=context.field, kind="direction")
-        findings.append(verify_claim(claim, evidence))
+        findings.append(verify_group(claim, context.scope, evidence) or verify_claim(claim, evidence))
 
     causal = set(extraction.causal) | {idx for idx, line in enumerate(lines) if has_causal_language(line)}
     pending = {}
