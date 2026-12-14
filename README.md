@@ -171,6 +171,10 @@ In the live Phase 3 run with the citation verifier, Claude Opus 4.6 on Bedrock p
 
 The Phase 4 verifier was tested offline with hand-made claims and scripted extraction and judgment responses. The graph tests cover publication, revision, repeated tool calls and preservation of a paid draft when the budget stops the next call.
 
+That Phase 3 brief contained a false statement the citation check could not see: "CMT par yields fell 4–5 bp from 2y through 30y" (the 3y fell 3bp). Both numbers appear in the cited entry; the sentence's scope is what is wrong.
+
+The first live run with the Phase 4 verifier (14 Dec 2026, Claude Opus 4.6 on Bedrock) did not publish: the brief was **blocked**. The verifier extracted 107 claims and verified 87. It caught the same "4–5 bp from 2y through 30y" error and two counts the writer derived itself ("seven issuers", "all three rules"). It also raised 13 false alarms, from three bugs: tenors written as "5y CMT" did not match the evidence key "5Y"; one tool key (`pnl_pct_of_mv`) broke the unit-suffix convention; and an extracted field name from another entry's layout was treated as a mismatch instead of falling back to the cited entry's values. Replaying the stored claims through the fixed verifier gives 100 verified, 1 mismatch (the real error) and 6 unsupported (the two derived counts, and 4 causal claims the $0.25 cost cap stopped before judgment). The run cost $0.2983: the monitor, writer and claim extraction together exceed the cap, so no revision or causal judgment ran.
+
 Outputs are `reports/<date>/brief.md` (or `brief_blocked.md`), `ledger.jsonl` and `brief_run.json`. The run log records status, tool calls, tokens, cost, latency, guard events, each draft and its claim verdicts.
 
 ---

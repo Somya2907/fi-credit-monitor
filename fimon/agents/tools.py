@@ -194,7 +194,7 @@ def run_scenario(st: EngineState, name: str | None = None, rate_shifts_bp: dict 
                       "interpolation": "linear between the tenors given, flat beyond",
                       "spread_shift_pct": _r(sc.spread_shift_pct * 100, 1), "spread_shift_bp": sc.spread_shift_bp},
             "method": "full revaluation at fixed z-spreads (corporate spreads shocked as given)",
-            "pnl_usd_mm": _r(r["pnl"] / MM, 2), "pnl_pct_of_mv": _r(r["pnl_pct"], 2),
+            "pnl_usd_mm": _r(r["pnl"] / MM, 2), "pnl_of_mv_pct": _r(r["pnl_pct"], 2),
             "pnl_by_asset_type_usd_mm": {k: _r(v / MM, 2) for k, v in r["pnl_by_type"].items()}}
 
 

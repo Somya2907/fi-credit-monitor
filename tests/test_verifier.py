@@ -74,6 +74,17 @@ def test_rule_extraction_preserves_units_signs_and_citations():
     (39.9, "pct", "ACM", "up", "changes.total_debt_pct", "E6", "verified", "supports"),
     (-50, "bp", "10y", "down", "shock.rate_shifts_bp_by_tenor_y.10", "E7", "verified", "supports"),
     (-5.16, "usd_mm", "corporate", "down", "pnl_by_asset_type_usd_mm.corporate", "E7", "verified", "supports"),
+    # tenor written with curve words ("10y CMT", "10-year Treasury yield"), as live briefs do
+    (4.4, "bp", "10y CMT", "down", "tenor_change_bp.10Y", "E2", "verified", "supports"),
+    (4.88, "pct", "the 10-year Treasury yield", None, "level_day1_pct.10Y", "E2", "verified", "supports"),
+    (3.0, "bp", "10y CMT", "down", "tenor_change_bp.10Y", "E2", "mismatch", "tolerance"),
+    (4.4, "bp", "30y CMT", "down", "tenor_change_bp.30Y", "E2", "mismatch", "direction"),
+    # a field hint that names no field of the cited entry falls back to the entry's values
+    (129.54, "usd_bn", "ACM", None, "watchlist.total_debt_usd_bn", "E6", "verified", "supports"),
+    (120.0, "usd_bn", "ACM", None, "watchlist.total_debt_usd_bn", "E6", "mismatch", "tolerance"),
+    (129.54, "usd_bn", "Beta", None, "watchlist.total_debt_usd_bn", "E6", "mismatch", "does not match"),
+    (129.54, "usd_bn", "ACM", None, "metrics.total_debt.value_usd_bn", "E1", "mismatch", "field and unit"),
+    (1, "bp", None, None, "", "E3", "verified", "supports"),
 ])
 def test_claim_check(evidence, value, unit, entity, direction, field, eid, status, reason):
     claim = Claim("Claim text", value, unit, entity, direction, (eid,), field)

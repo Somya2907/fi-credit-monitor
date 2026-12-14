@@ -91,6 +91,7 @@ def test_tool_numbers_come_from_the_engine(state):
 def test_scenarios_match_the_engine_and_single_tenor_is_parallel(state):
     tb, _ = box(state)
     named = tb.call("run_scenario", {"name": "rates +100bp"})["output"]
+    assert "pnl_of_mv_pct" in named          # units at the end of key names (the verifier reads them)
     eng = state.portfolio.run_scenario(STANDARD_SCENARIOS[0])
     assert named["pnl_usd_mm"] == round(eng["pnl"] / 1e6, 2)
     one = tb.call("run_scenario", {"rate_shifts_bp": {"10": 100}})["output"]

@@ -123,10 +123,19 @@ def _values(output: dict) -> list[EvidenceValue]:
     return values
 
 
+_TENOR_WORDS = {"cmt", "par", "treasury", "treasuries", "ust", "yield", "yields", "rate", "rates",
+                "note", "notes", "bond", "bonds", "tenor", "point", "the"}
+
+
 def _entity_key(text: str) -> str:
     text = text.casefold().strip()
     if match := re.fullmatch(r"(\d+(?:\.\d+)?)[\s-]*(y|yr|year|m|month)s?", text):
         return match[1] + match[2][0]
+    # "5y CMT", "10-year Treasury yield", "the 30y": a tenor plus generic curve words
+    if match := re.search(r"(?<![\w.])(\d+(?:\.\d+)?)[\s-]*(y|yr|year|m|month)s?\b", text):
+        rest = (text[:match.start()] + " " + text[match.end():]).split()
+        if all(word.strip(".,") in _TENOR_WORDS for word in rest):
+            return match[1] + match[2][0]
     text = re.sub(r"[^\w]+", " ", text).strip()
     return re.sub(r"(?:\s+(?:inc|corp|corporation|co|company|ltd|limited|plc|mtn))+$", "", text)
 
@@ -159,11 +168,13 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
             return Finding(claim, "unsupported", "Causal claim requires an entailment judgment")
         supported, reason = entailment
         return Finding(claim, "verified" if supported else "unsupported", reason)
-    if claim.field == "":
-        return Finding(claim, "mismatch", "No cited field was identified for the claim")
     candidates = [item for eid in claim.cited_evidence for item in evidence[eid]]
+    # The extracted field is a hint. If it names no field of the cited entries (empty, or a
+    # field from another entry's layout), check the claim against every value of the cited
+    # entries instead: unit, entity, direction and value must still match.
     if claim.field:
-        candidates = [item for item in candidates if item.field.casefold() == claim.field.casefold()]
+        named = [item for item in candidates if item.field.casefold() == claim.field.casefold()]
+        candidates = named or candidates
     if claim.unit:
         candidates = [item for item in candidates if item.unit == claim.unit]
     if not candidates:
