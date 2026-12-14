@@ -35,7 +35,8 @@ _DURATION_AFTER = re.compile(r"^[\s-]*(?:modified\s+|effective\s+)?duration\b", 
 _CAUSE = re.compile(
     r"\b(?:due to|because|owing to|(?:driven|explained|caused|offset|led) by|contribut\w*|"
     r"reflect(?:s|ed|ing)|as a result|attribut\w*|(?:benefit|drag) from|thanks to|driv(?:er|ers)|"
-    r"spark(?:s|ed)|trigger(?:s|ed)|stem(?:s|med|ming) from)\b",
+    r"spark(?:s|ed)|trigger(?:s|ed)|stem(?:s|med|ming) from|amid|on the back of|in response to|"
+    r"in the wake of|following (?:a|an|the)|after (?:a|an|the|weaker|stronger|softer|hotter|firmer))\b",
     re.IGNORECASE,
 )
 
@@ -52,6 +53,8 @@ class Claim:
     number: str | None = None
     kind: Literal["numeric", "direction", "causal"] = "numeric"
     range_part: Literal["low", "high", "max"] | None = None   # "4–5 bp" endpoints; "≤1 bp" is a max
+    before: str = ""        # the text just before and after the number, for wording checks
+    after: str = ""
 
 
 class NumericContext(BaseModel):
@@ -169,5 +172,6 @@ def extract_numbers(text: str) -> list[Claim]:
         else:
             part = "max" if _BOUND_BEFORE.search(body[:match.start()]) else None
         claims.append(Claim(text, amount, _unit(suffix, currency), cited_evidence=citations(text),
-                            number=match[0].strip(), range_part=part))
+                            number=match[0].strip(), range_part=part,
+                            before=body[max(0, match.start() - 30):match.start()], after=body[match.end():match.end() + 8]))
     return claims

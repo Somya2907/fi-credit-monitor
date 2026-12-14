@@ -242,7 +242,8 @@ def test_range_without_scope_falls_back_to_endpoint_checks(curve_ledger):
     ("5 bp", False),               # anchored: the extractor over-reported
     ("2s10s", False),              # a slope label, not a quantity
     ("two issuers", True),         # a count in words is not anchored
-    ("3 bp", True),                # not in the sentence: the report is not dropped
+    ("3 bp", False),               # digits not in the brief: an extractor error (digits are anchored by code)
+    ("two desks", True),           # misquoted, but its number word is in the sentence: stays flagged
     ("DV01", False),               # a metric name, not a quantity
     ("slope held", False),         # words without a number: nothing to anchor
 ])
@@ -265,12 +266,12 @@ def test_judgment_wrapped_in_prose_is_read(ledger):
     assert [f.status for f in findings] == ["verified"]
 
 
-@pytest.mark.parametrize("draft,flagged", [
-    ("Curve summary. The 5y fell 5 bp [E1].", False),       # quote is anchored where it occurs
-    ("Curve summary. The 5y fell 5 bp; 7 bp elsewhere [E1].", True),   # quote absent everywhere
+@pytest.mark.parametrize("draft,quantity,flagged", [
+    ("Curve summary. The 5y fell 5 bp [E1].", "5 bp", False),        # anchored where it occurs
+    ("Curve summary. The 5y fell 5 bp [E1].", "four buckets", False),  # not in the brief at all
+    ("Curve summary for two desks. The 5y fell 5 bp [E1].", "two curves", True),   # "two" is there
 ])
-def test_misplaced_unparsed_quote(curve_ledger, draft, flagged):
-    quantity = "5 bp" if not flagged else "9 bp"
+def test_misplaced_unparsed_quote(curve_ledger, draft, quantity, flagged):
     invoke, _ = invoke_responses({"numeric": [{"anchor": i, "field": "tenor_change_bp.5Y"} for i in
                                               range(len(extract_numbers(sentences(draft)[1])))],
                                   "directional": [], "causal": [],

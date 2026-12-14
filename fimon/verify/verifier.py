@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..agents.ledger import CostCapExceeded, EvidenceLedger
 from ..agents.llm import ModelCallFailed
+from . import wording
 from .claims import Claim, Extraction, Unit, citations, extract_numbers, has_causal_language, sentences
 
 _ENTITY_FIELDS = ("issuer", "ticker", "sec_title", "sector", "tenor", "asset_type", "name")
@@ -217,6 +218,11 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
     named = [item for item in cited if claim.field and item.field.casefold() == claim.field.casefold()]
     if claim.kind == "direction" and not any(_SIGNED_FIELD.search(item.field) for item in named):
         named = []              # a direction is checked against change fields, never a level
+    if claim.kind == "direction" and named and all(item.unit == "bp" for item in named):
+        moves = {kind_dir for _, *kind_dir in wording.move_phrases(claim.text)}
+        if len({d for _, d in moves}) == 1 and {_singular(w) for w in _entity_key(claim.entity or "").split()} & (
+                _MOVES | {"cash", "price"}):
+            claim = replace(claim, direction=next(iter(moves))[1])   # "cash prices richened" is down
     if claim.kind == "direction" and named and all(item.unit.startswith("usd") for item in named):
         # "Spreads widened" paired with spread P&L (negative when spreads widen): check the
         # move on that quantity's own bp change fields; every one must agree.
@@ -334,11 +340,13 @@ def _check(claim: Claim, candidates: list[EvidenceValue], cited: list[EvidenceVa
         elif _TENOR_KEY.fullmatch(entity):
             matched = [item for item in candidates if any(_entity_key(label) == entity for label in item.entities)]
         elif hinted and all(_entity_key(label) in _GENERIC_LABELS for item in candidates
-                            for label in _identities(item)) and not any(
-                _entity_matches(entity, label) for item in cited for label in _identities(item)):
-            # A descriptive subject ("the portfolio", "the risk-off scenario") of an aggregate
-            # or asset-type field. Issuer and sector records stay strict.
-            matched = candidates
+                            for label in _identities(item)):
+            # A descriptive subject ("the portfolio", "the risk-off scenario", "Corporate weight")
+            # of an aggregate or asset-type field. An asset type that names a labeled value must
+            # match it; issuer and sector records stay strict (the branch below).
+            labeled = [item for item in candidates if any(_entity_matches(entity, l) for l in _identities(item))]
+            generic = any(_same_name(entity, g) or _entity_matches(entity, g) for g in _GENERIC_LABELS)
+            matched = labeled or ([item for item in candidates if not _identities(item)] if generic else candidates)
         else:
             matched = [item for item in candidates
                        if any(_entity_matches(entity, label) for label in _identities(item))]
@@ -378,6 +386,29 @@ def _request(invoke, stage: str, instructions: str, payload, schema):
     if not text.startswith("{") and "{" in text:
         text = text[text.index("{"):text.rindex("}") + 1]     # prose around the JSON object
     return schema.model_validate_json(text)
+
+
+def _wording_findings(lines: list[str], evidence: dict[str, list[EvidenceValue]]) -> list[Finding]:
+    """Level comparisons ("fell to A from B") and spread or basis moves stated in words."""
+    out = []
+    for line in lines:
+        cited = [item for eid in citations(line) if eid in evidence for item in evidence[eid]]
+        for problem in wording.level_conflicts(line):
+            out.append(Finding(Claim(line, cited_evidence=citations(line), kind="direction"), "mismatch", problem))
+        for phrase, kind, direction in wording.move_phrases(line):
+            if kind == "spread":
+                fields = [i for i in cited if i.unit == "bp" and "corp_spread_change" in i.field]
+                fields = [i for i in fields if "net" in i.field] or fields
+            else:
+                fields = [i for i in cited if i.unit == "bp" and "basis" in i.field and _SIGNED_FIELD.search(i.field)]
+            if not fields:
+                continue        # the cited entries do not measure this move; the extractor's claims cover it
+            claim = Claim(line, entity=phrase, direction=direction, cited_evidence=citations(line),
+                          field=f"{kind} change ({len(fields)} fields)", kind="direction")
+            wrong = [i for i in fields if _direction(i.value) != direction]
+            out.append(Finding(claim, "mismatch", f"'{phrase}' is {direction}, but {wrong[0].field} = {wrong[0].value}")
+                       if wrong else Finding(claim, "verified", f"'{phrase}' agrees with {len(fields)} cited fields"))
+    return out
 
 
 def _covered(quantity: str, line: str, anchored: set[float]) -> bool:
@@ -437,6 +468,16 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             continue
         context = contexts[idx]
         claim = replace(claim, field=context.field, entity=context.entity, direction=context.direction)
+        # What the text says next to the number outranks the extractor's reading.
+        if tenor := wording.bound_tenor(claim.before, claim.after):
+            claim = replace(claim, entity=tenor)
+        if verb := wording.verb_direction(claim.before, claim.unit):
+            if wording.sign_conflict(claim.number or "", verb[1]):
+                findings.append(Finding(claim, "mismatch", f"The sign of {claim.number} contradicts '{verb[0]}'"))
+                if claim.range_part == "low":
+                    done.add(idx + 1)
+                continue
+            claim = replace(claim, direction=verb[1])
         if claim.range_part == "max":
             bounded = verify_range(replace(claim, value=0.0, number="0"), claim, context.scope, evidence,
                                    bound=True)
@@ -447,7 +488,7 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
                 and idx + 1 in contexts):
             other = contexts[idx + 1]
             high = replace(anchors[idx + 1][1], field=other.field, entity=other.entity,
-                           direction=other.direction or claim.direction)
+                           direction=claim.direction if verb else other.direction or claim.direction)
             ranged = verify_range(claim, high, [*context.scope, *other.scope], evidence)
             if ranged:
                 findings.extend(ranged)
@@ -465,6 +506,10 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             holders = [i for i, line in enumerate(lines) if quantity.casefold() in line.casefold()]
             if holders and all(_covered(quantity, lines[i], anchored.get(i, set())) for i in holders):
                 continue
+            words = [w for w in _NUMBER_WORD.findall(quantity)] + re.findall(r"\d+", quantity)
+            if not holders and not any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", lines[idx], re.IGNORECASE)
+                                       for w in words):
+                continue        # a quote whose quantity is not in the brief at all: an extractor error
             flagged.setdefault(idx, quantity)
         elif quantity is None or not _covered(quantity, lines[idx], anchored.get(idx, set())):
             flagged.setdefault(idx, quantity)
@@ -478,6 +523,7 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
                       field=context.field, kind="direction")
         findings.append(verify_group(claim, context.scope, evidence) or verify_claim(claim, evidence))
 
+    findings.extend(_wording_findings(lines, evidence))
     causal = set(extraction.causal) | {idx for idx, line in enumerate(lines) if has_causal_language(line)}
     pending = {}
     for idx in sorted(causal):
