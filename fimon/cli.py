@@ -438,11 +438,12 @@ def render_brief(state, ledger, res) -> str:
     if res["status"] != "published":
         reason = res.get("stop_reason")
         head += [f"> **Not published ({res['status']}).**"
-                 + (f" Stopped by {reason}." if reason else ""), ""]
+                 + (f" {reason[0].upper()}{reason[1:]}." if reason else ""), ""]
     ev = ["", "---", "", "## Evidence", ""]
     ev += [f"- **{e['id']}** `{e['tool']}({', '.join(f'{k}={v!r}' for k, v in e['args'].items())})`"
            for e in ledger.entries]
-    ev += ["", f"Verification: citation check (every number cites evidence that contains it); "
+    verified = sum(claim["status"] == "verified" for claim in res.get("claims", []))
+    ev += ["", f"Verification: {verified}/{len(res.get('claims', []))} claims verified; "
                f"{res['revisions']} revision(s); status {res['status']}."]
     if res["status"] != "published":
         ev += ["", "Failed checks:"] + [f"- {f['problem']}: \"{f['sentence']}\"" for f in res["failures"]]

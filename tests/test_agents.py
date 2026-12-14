@@ -1,4 +1,4 @@
-"""Agent layer: tools, evidence ledger, run guards, citation check and the graph,
+"""Agent layer: tools, evidence ledger, run guards and the graph,
 driven by a scripted chat model (no network, no API key)."""
 import json
 import time
@@ -8,7 +8,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from fimon.agents.citecheck import check_citations
 from fimon.agents.graph import _cache_last_block, generate_brief
 from fimon.agents.ledger import CostCapExceeded, EvidenceLedger, GuardStop, RunGuard
 from fimon.agents.state import build_state
@@ -176,38 +175,6 @@ def test_tool_timeout(state):
     assert "error" not in tb.call("top_spread_movers", {})      # a fresh worker serves the next call
 
 
-# --------------------------------------------------------------------------- citation check
-def ledger_with(*outputs):
-    led = EvidenceLedger()
-    for o in outputs:
-        led.record("t", {}, o)
-    return led
-
-
-def test_citation_check_accepts_rounded_cited_numbers():
-    led = ledger_with({"pnl_usd_mm": 1.0884, "dv01_usd": 651414.0}, {"change_bp": -4.0, "mod_duration_y": 6.4512})
-    ok = ("P&L was +$1.09mm and DV01 $651,414 [E1].\n"
-          "- The 10y fell 4bp on 2026-12-11; 2s10s and the 30y barely moved [E2].\n"
-          "Duration is 6.45 years [E2]. Dated 11 Dec 2026, no number here.")
-    assert check_citations(ok, led) == []
-
-
-def test_citation_check_catches_each_failure_type():
-    led = ledger_with({"pnl_usd_mm": 1.0884})
-    probs = lambda t: [f["problem"] for f in check_citations(t, led)]
-    assert probs("P&L was $1.09mm.") == ["number without a citation"]
-    assert probs("P&L was $1.09mm [E7].") == ["cites unknown evidence ['E7']"]
-    assert probs("P&L was $1.19mm [E1].")[0].startswith("not found")
-    assert probs("P&L was $1.0884mm [E1]. It was 1.1mm [E1].") == []
-    assert probs("# Heading 2026 with 3 numbers\n") == []
-
-
-def test_sec_form_name_is_not_a_numeric_claim():
-    led = ledger_with({"not_available": ["no full-year 10-K"]})
-    assert check_citations("No full-year 10-K is available [E1].", led) == []
-    assert check_citations("No 10-K is available for 10 issuers [E1].", led)[0]["number"] == "10"
-
-
 # --------------------------------------------------------------------------- graph
 class ScriptedChatModel(BaseChatModel):
     """Returns the given messages in order; bind_tools is a no-op."""
@@ -226,6 +193,8 @@ class ScriptedChatModel(BaseChatModel):
         self.requests.append(messages)
         msg = self.responses[self.i]
         self.i += 1
+        if isinstance(msg, Exception):
+            raise msg
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -249,6 +218,13 @@ def draft_for(state, wrong=False):
     return f"**Summary**\n- Total P&L was ${x:.3f}mm [E1].\n- The 10y fell 4bp [E2]."
 
 
+def verified_turn(draft, *, single_curve_claim=False):
+    numeric = [{"anchor": 0, "field": "portfolio.total_usd_mm"}] if not single_curve_claim else []
+    numeric.append({"anchor": len(numeric), "field": "tenor_change_bp.10Y", "entity": "10y", "direction": "down"})
+    extraction = {"numeric": numeric, "directional": [], "causal": []}
+    return [AIMessage(draft, usage_metadata=U), AIMessage(json.dumps(extraction), usage_metadata=U)]
+
+
 def run(state, responses, *, prompt_caching=False, **guard_kw):
     model = ScriptedChatModel(responses=responses)
     g = RunGuard(1.0, 5.0, **guard_kw)
@@ -257,32 +233,45 @@ def run(state, responses, *, prompt_caching=False, **guard_kw):
 
 
 def test_graph_publishes_a_cited_brief(state):
-    res, tb, _ = run(state, monitor_turns() + [AIMessage(draft_for(state), usage_metadata=U)])
+    res, tb, _ = run(state, monitor_turns() + verified_turn(draft_for(state)))
     assert res["status"] == "published" and res["revisions"] == 0
     assert [e["tool"] for e in tb.ledger.entries] == ["get_pnl_attribution", "get_curve_change"]
     assert "[E1]" in res["draft"] and res["monitor_notes"].startswith("- P&L")
-    assert res["guard"]["n_llm_calls"] == 3 and res["guard"]["tokens_in"] == 3000
+    assert res["guard"]["n_llm_calls"] == 4 and res["guard"]["tokens_in"] == 4000
+    assert [claim["status"] for claim in res["claims"]] == ["verified", "verified"]
 
 
 def test_graph_revises_then_publishes(state):
-    res, _, _ = run(state, monitor_turns() + [AIMessage(draft_for(state, wrong=True), usage_metadata=U),
-                                              AIMessage(draft_for(state), usage_metadata=U)])
+    res, _, _ = run(state, monitor_turns() + verified_turn(draft_for(state, wrong=True)) +
+                    verified_turn(draft_for(state)))
     assert res["status"] == "published" and res["revisions"] == 1
     assert res["history"][0]["failures"] and not res["history"][1]["failures"]
 
 
 def test_graph_blocks_after_two_revisions(state):
-    bad = [AIMessage(draft_for(state, wrong=True), usage_metadata=U) for _ in range(3)]
+    bad = verified_turn(draft_for(state, wrong=True)) * 3
     res, _, model = run(state, monitor_turns() + bad)
     assert res["status"] == "blocked" and res["revisions"] == 2 and res["failures"]
-    assert model.i == 5
+    assert model.i == 8
+
+
+def test_graph_blocks_a_cited_explanation_that_fails_entailment(state):
+    draft = "The curve rallied because of the jobs report [E2]."
+    extraction = {"numeric": [], "directional": [], "causal": [0]}
+    judge = {"judgments": [{"id": 0, "supported": False, "reason": "Curve data contain no jobs report."}]}
+    turn = [AIMessage(draft, usage_metadata=U), AIMessage(json.dumps(extraction), usage_metadata=U),
+            AIMessage(json.dumps(judge), usage_metadata=U)]
+    res, _, _ = run(state, monitor_turns() + turn * 3)
+    assert res["status"] == "blocked" and res["revisions"] == 2
+    assert res["failures"] == [{"sentence": draft, "number": None, "status": "unsupported",
+                                 "problem": "Curve data contain no jobs report."}]
 
 
 def test_graph_repeated_call_stops_monitor_and_still_writes(state):
     turns = [AIMessage("", tool_calls=[call("get_curve_change", {}, "a")], usage_metadata=U),
              AIMessage("", tool_calls=[call("get_curve_change", {}, "b"), call("get_hedge", {}, "c")],
-                       usage_metadata=U),
-             AIMessage("The 10y fell 4bp [E1].", usage_metadata=U)]
+                       usage_metadata=U)]
+    turns += verified_turn("The 10y fell 4bp [E1].", single_curve_claim=True)
     res, tb, _ = run(state, turns)
     assert res["status"] == "published" and len(tb.ledger.entries) == 1      # get_hedge not run
     assert any("repeated" in e for e in res["guard"]["events"])
@@ -296,25 +285,39 @@ def test_graph_aborts_on_cost_cap(state):
 
 
 @pytest.mark.parametrize("wrong,expected", [(False, "published"), (True, "blocked")])
-def test_graph_keeps_paid_writer_draft_when_cost_crosses_cap(state, wrong, expected):
+def test_graph_keeps_paid_writer_draft_when_extraction_crosses_cap(state, wrong, expected):
     draft = draft_for(state, wrong=wrong)
-    res, _, model = run(state, monitor_turns() + [AIMessage(draft, usage_metadata=U)], cost_cap_usd=0.005)
+    res, _, model = run(state, monitor_turns() + verified_turn(draft), cost_cap_usd=0.007)
     assert res["status"] == expected and res["draft"] == draft
-    assert res["history"] == [{"draft": draft, "failures": res["failures"]}]
+    assert res["history"] == [{"draft": draft, "failures": res["failures"], "claims": res["claims"]}]
     assert bool(res["failures"]) == wrong
-    assert res["revisions"] == 0 and model.i == 3
-    assert res["guard"]["cost_usd"] == pytest.approx(0.006)
+    assert res["revisions"] == 0 and model.i == 4
+    assert res["guard"]["cost_usd"] == pytest.approx(0.008)
     if wrong:
         assert res["stop_reason"].startswith("cost cap reached")
 
 
+def test_graph_keeps_writer_draft_when_budget_stops_verification(state):
+    draft = draft_for(state)
+    res, _, model = run(state, monitor_turns() + [AIMessage(draft, usage_metadata=U)],
+                        cost_cap_usd=0.005)
+    assert res["status"] == "blocked" and res["draft"] == draft and model.i == 3
+    assert res["failures"][0]["problem"] == "Cost cap stopped claim extraction"
+
+
+def test_graph_keeps_draft_and_findings_when_revision_request_fails(state):
+    draft = draft_for(state, wrong=True)
+    res, _, _ = run(state, monitor_turns() + verified_turn(draft) + [TimeoutError("request timed out")])
+    assert res["status"] == "blocked" and res["draft"] == draft
+    assert res["stop_reason"] == "revision model request failed (TimeoutError)"
+    assert res["failures"][0]["status"] == "mismatch"
+
+
 def test_graph_marks_the_monitor_tail_and_reuses_writer_evidence(state):
-    res, _, model = run(state, monitor_turns() + [
-        AIMessage(draft_for(state, wrong=True), usage_metadata=U),
-        AIMessage(draft_for(state), usage_metadata=U),
-    ], prompt_caching=True)
+    res, _, model = run(state, monitor_turns() + verified_turn(draft_for(state, wrong=True)) +
+                        verified_turn(draft_for(state)), prompt_caching=True)
     assert res["status"] == "published"
-    first, second, writer, revision = model.requests
+    first, second, writer, _, revision, _ = model.requests
     assert first[-1].content[-1]["cache_control"] == {"type": "ephemeral"}
     assert isinstance(second[1].content, str)  # original conversation is untouched
     assert isinstance(second[-1], ToolMessage)
@@ -343,7 +346,7 @@ def test_config_requires_model_and_prices(monkeypatch):
 
 def test_rendered_brief_has_evidence_index_and_blocked_banner(state):
     from fimon.cli import render_brief
-    bad = [AIMessage(draft_for(state, wrong=True), usage_metadata=U) for _ in range(3)]
+    bad = verified_turn(draft_for(state, wrong=True)) * 3
     res, tb, _ = run(state, monitor_turns() + bad)
     md = render_brief(state, tb.ledger, res)
     assert md.startswith(f"# Daily portfolio brief: {D1}") and "Not published (blocked)" in md

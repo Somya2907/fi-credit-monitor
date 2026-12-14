@@ -58,14 +58,14 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 
 ## Phase 4: Verifier  (MUST, ~2h; the centrepiece)
 
-- [ ] **4.1 Claim extraction** in `fimon/verify/claims.py`: rule-based (numbers with units: $, mm, bp, %, years, x) plus an LLM extraction into structured claims `{text, value, unit, entity, direction, cited_evidence}`.
-- [ ] **4.2 Checks** in `fimon/verify/verifier.py`:
+- [x] **4.1 Claim extraction** in `fimon/verify/claims.py`: rule-based (numbers with units: $, mm, bp, %, years, x) plus an LLM extraction into structured claims `{text, value, unit, entity, direction, cited_evidence}`.
+- [x] **4.2 Checks** in `fimon/verify/verifier.py`:
   - numeric: the value matches the cited ledger value (tolerance: 1% relative, 0.5bp for bp, 0.01y for duration, with rounding awareness)
   - direction: "widened / tightened / rose / fell" matches the sign
   - entity: issuer, sector or tenor matches the ledger record
   - support: qualitative causal claims ("due to ...") need cited evidence. An LLM judge checks entailment; with no evidence, the claim is flagged as unsupported.
   - Output per claim: `verified | mismatch | unsupported`, with a reason. The brief is blocked from publishing if any claim fails after revisions; failures are logged.
-- [ ] Accept: unit tests with hand-made claims for each failure type.
+- [x] Accept: unit tests with hand-made claims for each failure type. The scripted graph also exercises revision and blocking, including an unsupported causal claim and a draft preserved when the budget stops verification.
 
 ---
 

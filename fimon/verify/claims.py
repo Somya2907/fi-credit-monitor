@@ -1,0 +1,142 @@
+"""Extract literal numbers and citations, then resolve claim context with a model."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Direction = Literal["up", "down", "flat"]
+Unit = Literal["usd", "usd_mm", "usd_bn", "bp", "pct", "y", "x", "count"]
+
+_CITE = re.compile(r"\[(E\d+(?:\s*[,;]\s*E\d+)*)\]", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<!\bInc\.)(?<!\bCo\.)(?<!\bCorp\.)(?<!\bLtd\.)(?<!\bU\.S\.)(?<!\bvs\.)"
+                       r"(?<=[.!?])\s+(?!\[E\d)(?=\S)", re.IGNORECASE)
+_MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+_LABEL = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}s\d{1,2}s|(?:8-K|10-[KQ]|20-F|40-F|6-K)s?)\b"
+    rf"|\b(?:\d{{1,2}}\s+{_MONTH}|{_MONTH}\s+\d{{1,2}}),?\s+\d{{4}}\b"
+    r"|\b\d+(?:\.\d+)?[- ](?:year|month)(?=\s+(?:Treasury|rate|yield|bond|note|tenor|point)\b)",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(
+    r"(?<![\w.$])(?P<sign>[-+−])?\s*(?P<dollar>\$)?(?P<currency_sign>(?<=\$)[-+−])?"
+    r"(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)"
+    r"(?:\s*(?P<suffix>%|basis points?\b|bps?\b|percent\b|years?\b|yrs?\b|"
+    r"bn\b|billions?\b|mm\b|millions?\b|[xym]\b))?(?![\w.](?!\s|$))",
+    re.IGNORECASE,
+)
+_RANGE_DASH = re.compile(r"(?<=\d)-(?=\d)")
+_DURATION_BEFORE = re.compile(r"\bduration\b[^\d.!?;]{0,30}$", re.IGNORECASE)
+_DURATION_AFTER = re.compile(r"^[\s-]*(?:modified\s+|effective\s+)?duration\b", re.IGNORECASE)
+_CAUSE = re.compile(
+    r"\b(?:due to|because|owing to|(?:driven|explained|caused|offset|led) by|contribut\w*|"
+    r"reflect(?:s|ed|ing)|as a result|attribut\w*|(?:benefit|drag) from|thanks to|driv(?:er|ers)|"
+    r"spark(?:s|ed)|trigger(?:s|ed)|stem(?:s|med|ming) from)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Claim:
+    text: str
+    value: float | None = None
+    unit: Unit | None = None
+    entity: str | None = None
+    direction: Direction | None = None
+    cited_evidence: tuple[str, ...] = ()
+    field: str | None = None
+    number: str | None = None
+    kind: Literal["numeric", "direction", "causal"] = "numeric"
+
+
+class NumericContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    anchor: int
+    field: str
+    entity: str | None = None
+    direction: Direction | None = None
+
+
+class DirectionContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: str
+    sentence: int
+    entity: str | None = None
+    direction: Direction
+
+
+class Extraction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    numeric: list[NumericContext]
+    directional: list[DirectionContext]
+    causal: list[int]
+    unparsed: list[int] = Field(default_factory=list)
+
+
+def sentences(text: str) -> list[str]:
+    result = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            result.extend(_SENTENCE.split(line))
+        elif re.search(r"\d", line.lstrip("# ")):
+            result.append(line.lstrip("# "))
+    return result
+
+
+def citations(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(eid.upper() for group in _CITE.findall(text)
+                               for eid in re.split(r"\s*[,;]\s*", group)))
+
+
+def has_causal_language(text: str) -> bool:
+    return bool(_CAUSE.search(text))
+
+
+def _unit(suffix: str, currency: bool) -> Unit:
+    if suffix in ("bn", "billion", "billions"):
+        return "usd_bn"
+    if suffix in ("mm", "m", "million", "millions"):
+        return "usd_mm"
+    if currency:
+        return "usd"
+    if suffix.startswith(("bp", "basis")):
+        return "bp"
+    if suffix in ("%", "percent"):
+        return "pct"
+    if suffix.startswith("y"):
+        return "y"
+    if suffix == "x":
+        return "x"
+    return "count"
+
+
+def extract_numbers(text: str) -> list[Claim]:
+    """Return numeric anchors in order. Tenors and filing names are context."""
+    body = _CITE.sub(" ", text)
+    body = _LABEL.sub(" ", body)
+    body = _RANGE_DASH.sub("–", body)
+    matches = list(_NUMBER.finditer(body))
+    claims = []
+    for index, match in enumerate(matches):
+        suffix = (match["suffix"] or "").lower()
+        currency = bool(match["dollar"])
+        if suffix in ("y", "m") and not currency:
+            short_duration = suffix == "y" and (
+                _DURATION_BEFORE.search(body[:match.start()]) or _DURATION_AFTER.search(body[match.end():])
+            )
+            if not short_duration:
+                continue
+        if not suffix and index + 1 < len(matches):
+            next_number = matches[index + 1]
+            if body[match.end():next_number.start()].strip() == "–":
+                suffix = (next_number["suffix"] or "").lower()
+                currency = currency or bool(next_number["dollar"])
+        amount = float(match["amount"].replace(",", ""))
+        if (match["sign"] or match["currency_sign"]) in ("-", "−"):
+            amount = -amount
+        claims.append(Claim(text, amount, _unit(suffix, currency), cited_evidence=citations(text),
+                            number=match[0].strip()))
+    return claims

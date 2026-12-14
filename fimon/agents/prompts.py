@@ -41,7 +41,9 @@ change is a widening).
 - Do not explain causes the evidence doesn't state. Market context (news, the Fed, earnings) is \
 not in the evidence: leave it out.
 - Write tenors as 2y, 10y, 30y and dates as YYYY-MM-DD. Don't number lists, and don't mention \
-counts (e.g. "five issuers") unless the count is in the evidence.
+counts unless the count is in the evidence. Write counts as digits.
+- Name issuers and sectors as they appear in the cited output. Cite each sentence containing \
+a measured claim or an explanation. Use separate sentences if the citations support different claims.
 - State data caveats that the evidence gives (pricing-time flags, approximate issuer grouping, \
 metrics not available, financials excluded).
 

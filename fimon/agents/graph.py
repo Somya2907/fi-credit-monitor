@@ -5,8 +5,8 @@
     verify -> writer         with the list of failures, at most MAX_REVISIONS times
     verify -> publish | blocked
 
-The verifier here is the Phase 3 citation check (fimon/agents/citecheck.py); Phase 4
-replaces it. Every LLM response is counted against the run's cost cap.
+The verifier checks extracted claims against cited evidence. Every LLM response is
+counted against the run's cost cap.
 """
 from __future__ import annotations
 
@@ -20,9 +20,10 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from ..verify.verifier import verify_draft
 from . import prompts
-from .citecheck import check_citations
 from .ledger import CostCapExceeded, GuardStop, RunGuard
+from .llm import ModelCallFailed
 from .tools import Toolbox, tool_schemas
 
 RECURSION_LIMIT = 25
@@ -39,6 +40,7 @@ class BriefState(TypedDict, total=False):
     notes: str
     draft: str
     failures: list[dict]
+    claims: list[dict]
     revisions: int
     history: list[dict]                       # every draft and its failures
     status: str
@@ -68,7 +70,12 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
 
     def invoke(llm, messages, stage):
         guard.before_llm()
-        response = llm.invoke(messages)
+        try:
+            response = llm.invoke(messages)
+        except Exception as error:
+            reason = f"{stage} model request failed ({type(error).__name__})"
+            guard.events.append(reason)
+            raise ModelCallFailed(reason) from error
         guard.add_usage(response, stage)
         return response
 
@@ -78,7 +85,7 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
             messages = [*messages[:-1], _cache_last_block(messages[-1])]
         try:
             resp = invoke(monitor_llm, messages, "monitor")
-        except CostCapExceeded as e:
+        except (CostCapExceeded, ModelCallFailed) as e:
             return {"stop_reason": str(e)}
         return {"messages": [resp], "monitor_turns": state.get("monitor_turns", 0) + 1}
 
@@ -122,17 +129,22 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
                 failures=json.dumps(state["failures"], indent=1), draft=state["draft"])))
         try:
             resp = invoke(model, msgs, "revision" if revising else "writer")
-        except CostCapExceeded as e:
+        except (CostCapExceeded, ModelCallFailed) as e:
             return {"stop_reason": str(e)}
         return {"draft": _text(resp).strip(), "notes": notes,
                 "revisions": state.get("revisions", 0) + (1 if revising else 0)}
 
     def verify(state: BriefState):
-        failures = check_citations(state["draft"], ledger)
-        hist = state.get("history", []) + [{"draft": state["draft"], "failures": failures}]
-        return {"failures": failures, "history": hist}
+        findings, reason = verify_draft(state["draft"], ledger,
+                                        lambda stage, msgs: invoke(model, msgs, stage))
+        claims = [finding.report() for finding in findings]
+        failures = [finding.failure() for finding in findings if finding.status != "verified"]
+        hist = state.get("history", []) + [{"draft": state["draft"], "claims": claims, "failures": failures}]
+        return {"claims": claims, "failures": failures, "history": hist, "stop_reason": reason}
 
     def after_verify(state: BriefState):
+        if state.get("stop_reason"):
+            return "stop"
         if not state["failures"]:
             return "publish"
         return "writer" if state.get("revisions", 0) < MAX_REVISIONS else "blocked"
@@ -153,7 +165,7 @@ def build_graph(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: dat
     g.add_conditional_edges("tools", after_tools, ["monitor", "writer"])
     g.add_conditional_edges("writer", lambda s: "stop" if s.get("stop_reason") else "verify",
                             ["verify", "stop"])
-    g.add_conditional_edges("verify", after_verify, ["publish", "writer", "blocked"])
+    g.add_conditional_edges("verify", after_verify, ["publish", "writer", "blocked", "stop"])
     g.add_edge("publish", END)
     g.add_edge("blocked", END)
     g.add_edge("stop", END)
@@ -178,7 +190,7 @@ def generate_brief(model, toolbox: Toolbox, guard: RunGuard, as_of: date, prev: 
     finally:
         toolbox.close()
     return {"status": status, "stop_reason": final.get("stop_reason"), "draft": final.get("draft"),
-            "failures": final.get("failures", []),
+            "failures": final.get("failures", []), "claims": final.get("claims", []),
             "revisions": final.get("revisions", 0), "history": final.get("history", []),
             "monitor_notes": final.get("notes"), "monitor_turns": final.get("monitor_turns"),
             "latency_s": round(time.monotonic() - t0, 2), "tool_errors": toolbox.errors,

@@ -39,7 +39,8 @@ fimon/agents/state.py   EngineState: day-1 Portfolio + day0->day1 Attribution + 
 fimon/agents/tools.py   tools (pure fns -> JSON, unit in key names), arg schemas, Toolbox (guard, timeout, ledger)
 fimon/agents/ledger.py  EvidenceLedger (E1, E2, ...) and RunGuard (12 calls, repeat stop, cost cap)
 fimon/agents/graph.py   LangGraph: monitor <-> tools -> writer -> verify (max 2 revisions) -> publish | blocked
-fimon/agents/citecheck.py  interim verifier: each number cited and present in the cited entry (Phase 4 replaces)
+fimon/verify/claims.py    literal numeric anchors, citations and structured claim context
+fimon/verify/verifier.py  field/unit/value, entity and direction checks against the ledger; causal entailment judge
 fimon/agents/llm.py     LLM_MODEL=provider:model (openai | anthropic | bedrock), prices, timeouts, tracing switch
 fimon/cli.py            fetch / validate / fundcheck / risk / changes / credit / brief / all
 data/snapshots/<date>/  inputs per day (git-ignored)
@@ -85,6 +86,7 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **Bedrock and the Anthropic SDK:** keep `anthropic[bedrock]>=1.17,<2` for Claude Opus 4.6. The working SDK sends `bedrock-2023-05-31`. SDK 2 sends `2026-10-21`, which this model rejects on Bedrock.
 - **Bedrock prompt caching:** Opus 4.6 requires a prefix of at least 4,096 tokens. Set ephemeral `cache_control` on content blocks. With a Bedrock client, `ChatAnthropic` still reports `anthropic-chat` and its top-level kwarg is rejected by Opus 4.6. LangChain hoists the tool message's breakpoint onto its `tool_result` block. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-4-6.html)
 - **Cache accounting:** LangChain includes cache reads and writes in total input. The guard charges ordinary input only on the remainder. Claude defaults to 0.1× input price for reads and 1.25× for five-minute writes. Override them with `LLM_CACHE_READ_MULTIPLIER` and `LLM_CACHE_WRITE_MULTIPLIER`. Anthropic lists these rates for the global Bedrock Opus 4.6 endpoint. [Anthropic list prices](https://assets.claude.com/a04aca860a54b7323e33f449706e9b43680e1346.pdf#page=8)
+- **Verifier calls share the run budget.** Code reads the values, units and citations from the draft. The claim extractor identifies the field, entity and direction. The entailment judge sees only the outputs cited by each causal claim. A budget stop during verification records an unsupported finding and saves the blocked draft.
 - **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
 
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)

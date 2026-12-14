@@ -10,6 +10,7 @@
 - [x] Day-over-day P&L attribution (roll / curve / Treasury basis / spread / residual), spread movers, curve change, relative value vs sector and issuer curve, `changes` CLI; curve day-count fix; 41 tests
 - [x] Credit fundamentals: LQD issuer → SEC CIK mapping (hand-checked top 40), 10-K XBRL leverage/coverage with provenance on every number, watchlist flags, `credit` CLI; 58 tests
 - [x] Agent layer with tool calls, an evidence ledger, a LangGraph monitor and writer, citation verification and a `brief` CLI. The December 11 brief published on Bedrock with cache reads in the monitor and revision.
+- [x] Claim verifier with literal anchors, structured extraction, field and unit checks, entity and direction checks, and causal entailment. Offline tests cover each failure type and block a brief after unsuccessful revisions.
 
 ## Day 2: what changed, why, and can we trust the AI's explanation?
 
@@ -23,7 +24,7 @@ For the issuers behind the biggest spread movers: debt/EBITDA, interest coverage
 Agent tools: `get_portfolio_summary`, `get_pnl_attribution`, `top_spread_movers`, `run_scenario`, `get_hedge`, `get_relative_value`, `get_issuer_fundamentals`, `search_filing`.
 - **Monitor agent** decides what matters today.
 - **Writer agent** drafts the one-page brief and a one-slide summary.
-- **Verifier** runs on every draft and can't be skipped: it extracts each number and claim and checks it against tool outputs (numeric tolerance) and source passages. Unsupported claims are blocked and logged.
+- **Verifier** checks each draft against cited ledger outputs. It logs each claim's verdict and reason and sends failures back to the writer. Drafts with unresolved failures are blocked.
 
 ### 4. Evaluation  `evals/`
 - Engine: validation vs iShares on the full universe (above)

@@ -27,6 +27,10 @@ class ConfigError(SystemExit):
     pass
 
 
+class ModelCallFailed(Exception):
+    """A provider request failed before a usable response was returned."""
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     model: str
