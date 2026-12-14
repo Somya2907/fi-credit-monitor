@@ -431,7 +431,7 @@ def run_brief(day: date, prev: date | None = None, model=None, verifier_model=No
     (out / "brief_run.json").write_text(json.dumps(run, indent=1, default=str))
     with runlog.connect(RUNLOG) as con:
         runlog.record(con, run, source=str(out))
-    for stale in ("brief.md", "brief_blocked.md"):
+    for stale in ("brief.md", "brief_blocked.md", "summary.pptx"):     # the slide belongs to a published brief
         (out / stale).unlink(missing_ok=True)
     if res["draft"]:
         name = "brief.md" if res["status"] == "published" else "brief_blocked.md"
