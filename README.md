@@ -231,7 +231,15 @@ How it got there (eight live runs with this verifier, all on the same day's data
 
 Known limits: the extractor chooses each range's or group's scope, so a scope that is too narrow can let a wrong claim through. Strict *flat* treats a 1 bp move as a change. Causal verdicts come from one model call; see [AI evaluation](#ai-evaluation) for how often the judge agrees with reference labels, and how it errs.
 
-Outputs are `reports/<date>/brief.md` (or `brief_blocked.md`), `ledger.jsonl` and `brief_run.json`. The run log records status, tool calls, tokens, cost, latency, guard events, each draft and its claim verdicts.
+Outputs are `reports/<date>/brief.md` (or `brief_blocked.md`), `ledger.jsonl`, `brief_run.json` and, for a published brief, `summary.pptx`. `brief_run.json` records status, tool calls, tokens, cost, latency, guard events, each draft and its claim verdicts.
+
+### Run health and outputs
+
+- **Run-health footer.** Every brief ends with a line written by code from the run record, for example *Run health: 10 tool calls · $0.42 · 108s · 0 failures · verifier 107/107 · data as of 12/11 close*. "Failures" are tool errors and guard stops; claims the verifier rejected are in the verifier count.
+- **Data check.** Before the agents run, `fimon/monitoring/freshness.py` checks both days' snapshot metadata. It looks for a Treasury curve dated differently from the holdings, a snapshot holding another day's holdings, data more than one business day old when the brief runs, changes spanning more than one business day, and missing credit fundamentals. Any warning goes in the brief's header and the run record, so stale or mismatched inputs are never used silently. US holidays aren't modelled.
+- **Run log.** Each brief is recorded in a SQLite table (`reports/runs.sqlite`). `python -m fimon.cli runlog` imports older runs and prints the log with publish rate, p50/p95 cost and latency, failures and verifier pass rate. Across the 11 live runs so far (8 of them development runs on one day's data), the median cost was $0.52 and the median latency 122 s.
+- **One-slide summary.** `python -m fimon.cli slide` (also run after every published brief) writes `summary.pptx`. It shows the risk tiles, standard scenarios, bucket hedge, spread movers and credit watchlist, all taken from the same tool functions the agents call. The three takeaways are the published brief's summary bullets whose claims all passed the verifier, with citations removed. No LLM writes anything on the slide. If the brief wasn't published, the slide says there are no verified takeaways.
+- **Tracing.** With `LANGSMITH_API_KEY` set, each brief's LangGraph run is traced to LangSmith with the run id, dates and models as metadata, so a trace can be matched to its `brief_run.json`. Without a key, tracing is switched off.
 
 ---
 

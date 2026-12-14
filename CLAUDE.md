@@ -17,6 +17,9 @@ python -m fimon.cli fundcheck [--date YYYY-MM-DD]    # LQD duration/OAS vs publi
 python -m fimon.cli changes [--from D0 --to D1]      # attribution, movers, relative value (also run by `all`)
 python -m fimon.cli credit [--date D --top 40]       # issuer -> SEC CIK map, 10-K fundamentals, watchlist (also run by `all`)
 python -m fimon.cli brief [--date D1 --from D0]      # agents write reports/<D1>/brief.md; needs LLM_MODEL, LLM_PRICE_*, API key
+python -m fimon.cli slide [--date D1]                # reports/<D1>/summary.pptx from tool outputs + verified brief summary (no LLM)
+python -m fimon.cli runlog                           # SQLite run log reports/runs.sqlite: import runs, print p50/p95 cost/latency
+python -m evals.run_all                              # Phase 5 results table from evals/results/ (no LLM)
 python -m fimon.cli fetch --lqd <csv> --govt <csv>   # if iShares blocks scripted download
 python -m fimon.cli validate|risk [--date YYYY-MM-DD]
 ```
@@ -42,7 +45,13 @@ fimon/agents/graph.py   LangGraph: monitor <-> tools -> writer -> verify (max 2 
 fimon/verify/claims.py    literal numeric anchors, citations and structured claim context
 fimon/verify/verifier.py  field/unit/value, entity, direction, range-scope and group checks against the ledger; causal judge
 fimon/agents/llm.py     LLM_MODEL=provider:model (openai | anthropic | bedrock), prices, timeouts, tracing switch
-fimon/cli.py            fetch / validate / fundcheck / risk / changes / credit / brief / all
+fimon/cli.py            fetch / validate / fundcheck / risk / changes / credit / brief / slide / runlog / all
+fimon/verify/wording.py   deterministic wording rules: tenor binding, verb direction, levels, move phrases, mixed basis, superlatives
+fimon/monitoring/freshness.py  data check: curve vs holdings dates, data age, multi-day spans, missing credit
+fimon/monitoring/health.py     run-health footer (code-written) and run counts
+fimon/monitoring/runlog.py     SQLite run log reports/runs.sqlite
+fimon/report/slide.py   one-slide summary (python-pptx); numbers from tools, takeaways from the verified brief
+evals/                  Phase 5: inject.py, tool_use.py + tool_gold.jsonl, judge.py, writer_errors.py, run_all.py; results/ committed
 data/snapshots/<date>/  inputs per day (git-ignored)
 reports/<date>/         outputs per day (git-ignored)
 data/sample/            186-bond real sample for offline work (git-ignored)
@@ -90,6 +99,8 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **Verifier lessons from live runs (Dec 14):** the extractor's field is only a hint. Tenors arrive as "5y CMT" and "2y bucket". Subjects can be descriptive ("Total portfolio", "Treasury basis"), not records. Models attach directions to levels and put a spread's direction on its P&L field (opposite sign), so the move word decides when it is unambiguous. Every numeric tool key must end in its unit. Ranges ("4–5 bp from 2y through 30y") and group directions ("front end unchanged") must be checked over their whole `scope`, not one field. Opus 4.6 repeatedly writes the false "4–5 bp from 2y through 30y" (the 3y fell 3). "Unparsed" reports must quote a number, and a quote with no digits or number words is dropped. Parse "×", en-dash minus and "day-0". Unknown extraction keys are ignored, and a skipped anchor fails alone.
 - **Phase 5 evaluation lessons (Dec 14):** the entailment judge is lenient on wording: it passes superlatives ("most stressed"), scope overstatements ("has no 10-K" when the data says only that SEC companyfacts has none), and a driver swapped inside a scenario description, as long as the numbers match. Put wording checks in code, not in the judge. Superlatives (`_superlatives`): evaluative ones ("most stressed") are unsupported; ranked ones must name the top-k cited values, within their own clause (split at ; / while / but). Mover outputs mix bases: `change_bp` is net of the Treasury basis, while `z_spread_day0/1_bp` are raw levels. "Tightened X bp to Y bp" must equal day1 − day0 (`_mixed_basis`). The shared claim parser does not read a "k" suffix ("$656k"). The tool-use scorer expands it itself, and ignores the movers' `n` argument. Judge labels in `reports/evals/judge_labels.csv` are Claude + Codex, not human: say so wherever the judge numbers appear.
 - **Brief cost (Opus writer + Sonnet 4.6 verifier `VERIFIER_LLM_MODEL`):** ~$0.30 if the first draft passes, $0.39–0.42 with one revision, $0.51–0.59 with two. The $0.25 default cap cannot publish. Live runs used `LLM_COST_CAP_USD=0.50–0.75` for one run each. Sonnet 4.6 on Bedrock is `global.anthropic.claude-sonnet-4-6` (no `-v1`).
+- **LangSmith:** `.env` has `LANGSMITH_TRACING=true` but an empty `LANGSMITH_API_KEY`, so `configure_tracing()` turns tracing off (an empty key gives 401s). Traces need a key from the user.
+- **Slide QA:** LibreOffice isn't installed; `qlmanage -t -s 1800 -o <dir> deck.pptx` renders a PNG (it substitutes a serif font for Calibri/Cambria, so widths are approximate). Rendered table rows are ~0.3", so the layout uses 0.3" rows.
 - **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
 
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)

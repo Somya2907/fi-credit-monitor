@@ -436,6 +436,8 @@ def run_brief(day: date, prev: date | None = None, model=None, verifier_model=No
     if res["draft"]:
         name = "brief.md" if res["status"] == "published" else "brief_blocked.md"
         (out / name).write_text(render_brief(state, ledger, run))
+    if res["status"] == "published":
+        run_slide(day, state.prev, state)
     g = res["guard"]
     print(f"  status: {res['status']} | {g['n_tool_calls']} tool calls, {res['n_evidence']} evidence entries | "
           f"{g['tokens_in']:,} in ({g['cache_read']:,} cached reads) / "
@@ -480,6 +482,24 @@ def render_brief(state, ledger, res) -> str:
     return "\n".join(head) + "\n" + res["draft"].strip() + "\n" + "\n".join(ev) + "\n"
 
 
+def run_slide(day: date, prev: date | None = None, state=None) -> Path:
+    """One-slide summary: numbers from the engine tools, takeaways from the published brief
+    (if any). Writes reports/<day>/summary.pptx. No LLM calls."""
+    from .agents.state import load_state
+    from .report import slide
+
+    state = state or load_state(day, prev)
+    out = REPORTS / day.isoformat()
+    run_file, brief_file = out / "brief_run.json", out / "brief.md"
+    run = json.loads(run_file.read_text()) if run_file.exists() else None
+    brief = brief_file.read_text() if brief_file.exists() else None
+    footer = health.footer(run, run.get("data_check", {}).get("as_of") or day,
+                           run.get("data_check", {}).get("warnings", [])) if run else ""
+    path = slide.build(slide.slide_data(state, brief, run, footer), out / "summary.pptx")
+    print(f"Slide: {path.relative_to(ROOT)}" + ("" if run else " (no brief run yet: no takeaways)"))
+    return path
+
+
 def run_runlog() -> dict:
     """Log any brief_run.json not logged yet (reports/<date>/ and reports/evals/runs/), then print
     the run log and its summary: publish rate, cost and latency p50/p95, failures, verifier pass rate."""
@@ -495,8 +515,8 @@ def run_runlog() -> dict:
 
 def main():
     ap = argparse.ArgumentParser(prog="fimon")
-    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "brief", "runlog",
-                                    "all"])
+    ap.add_argument("cmd", choices=["fetch", "validate", "fundcheck", "risk", "changes", "credit", "brief", "slide",
+                                    "runlog", "all"])
     ap.add_argument("--top", type=int, default=40, help="credit: number of issuers by weight")
     ap.add_argument("--date", type=date.fromisoformat)
     ap.add_argument("--from", dest="d_from", type=date.fromisoformat, help="changes: start snapshot")
@@ -513,6 +533,9 @@ def main():
         return
     if a.cmd == "credit":
         run_credit(a.date or latest_snapshot(), a.top)
+        return
+    if a.cmd == "slide":
+        run_slide(a.date or latest_snapshot(), a.d_from)
         return
     if a.cmd == "runlog":
         run_runlog()

@@ -83,10 +83,12 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 ## Phase 6: Monitoring + outputs  (SHOULD, ~1.5h)
 
 - [ ] **6.1 LangSmith tracing** via env vars (free Developer tier, 5k traces/month).
-- [ ] **6.2 Run log** in `fimon/monitoring/runlog.py`: a SQLite table `runs(run_id, date, model, tokens_in, tokens_out, cost_usd, latency_s, n_tool_calls, n_failures, claims_total, claims_verified, claims_blocked, data_as_of)`.
-- [ ] **6.3 Run-health footer** on every brief: `Run health: 7 tool calls · $0.04 · 52s · 0 failures · verifier 23/24 · data as of 12/11 close`.
-- [ ] **6.4 One-slide summary** in `fimon/report/slide.py` (python-pptx): DV01/CS01, scenario table, hedge, top movers, watchlist, and 3 verified takeaways.
-- [ ] **6.5 Data-freshness guard:** if the curve date and holdings date differ, or the snapshot is stale, say so in the brief rather than silently using old data.
+  - Code done 2026-12-14: tracing turns on when `LANGSMITH_API_KEY` is set, each brief's trace carries run name, tags and metadata (run id, dates, models), and `brief_run.json` records whether tracing was on. **Not yet live:** the key in `.env` is empty, so no traces have been sent.
+- [x] **6.2 Run log** in `fimon/monitoring/runlog.py`: a SQLite table `runs(run_id, date, model, tokens_in, tokens_out, cost_usd, latency_s, n_tool_calls, n_failures, claims_total, claims_verified, claims_blocked, data_as_of)`.
+- [x] **6.3 Run-health footer** on every brief: `Run health: 7 tool calls · $0.04 · 52s · 0 failures · verifier 23/24 · data as of 12/11 close`.
+- [x] **6.4 One-slide summary** in `fimon/report/slide.py` (python-pptx): DV01/CS01, scenario table, hedge, top movers, watchlist, and 3 verified takeaways.
+- [x] **6.5 Data-freshness guard:** if the curve date and holdings date differ, or the snapshot is stale, say so in the brief rather than silently using old data.
+  - Done 2026-12-14. 6.2 also records status, revisions and data warnings, and `python -m fimon.cli runlog` imports older runs. 6.4 is `python -m fimon.cli slide` (also run after a published brief). Its takeaways are the published brief's summary bullets whose claims all verified.
 
 ---
 
