@@ -1,0 +1,8 @@
+[project]
+name = "fi-credit-monitor"
+version = "0.1.0"
+description = "Daily fixed-income and credit risk monitor on real public data, with verified AI commentary"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

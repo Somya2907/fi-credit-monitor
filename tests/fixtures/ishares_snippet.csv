@@ -1,0 +1,15 @@
+Synthetic Treasury Fund (test fixture in the iShares holdings layout; all values are made up)
+Fund Holdings as of,"Dec 11, 2026"
+Inception Date,"Jan 02, 2012"
+Shares Outstanding,"1,000,000,000.00"
+Stock,"-"
+Bond,"-"
+Cash,"-"
+Other,"-"
+
+Name,Sector,Asset Class,Market Value,Weight (%),Notional Value,Par Value,CUSIP,ISIN,SEDOL,Price,Location,Exchange,Currency,Duration,YTM (%),FX Rate,Maturity,Coupon (%),Mod. Duration,Yield to Call (%),Yield to Worst (%),Real Duration,Real YTM (%),Market Currency,Accrual Date,Effective Date
+"TREASURY NOTE","Treasuries","Fixed Income","850,000,000.00","4.00","850,000,000.00","1,000,000,000.00","000000AA1","US000000AA10","0000001","85.00","United States","-","USD","4.60","4.70","1.00","Nov 15, 2031","1.38","4.60","-","4.70","4.60","4.70","USD","Nov 15, 2021","Nov 15, 2021"
+"TREASURY BOND","Treasuries","Fixed Income","51,000,000.00","0.20","51,000,000.00","50,000,000.00","000000BB2","US000000BB29","0000002","102.00","United States","-","USD","8.00","4.70","1.00","May 15, 2037","5.00","8.00","-","4.70","8.00","4.70","USD","May 15, 2007","Aug 15, 2007"
+"USD CASH","Cash and/or Derivatives","Cash","-100,000.00","0.00","-100,000.00","-100,000.00","-","-","-","100.00","United States","-","USD","0.00","4.10","1.00","-","0.00","0.00","-","4.10","0.00","4.10","USD","-","Jan 01, 1989"
+
+"Synthetic fixture: no BlackRock content. The real file ends with a legal notice here."

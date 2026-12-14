@@ -1,0 +1,9 @@
+# Provider terms do not allow redistribution: data is fetched at run time
+/data/
+/reports/
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store

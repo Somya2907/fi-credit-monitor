@@ -1,0 +1,68 @@
+# CLAUDE.md: fi-credit-monitor
+
+## What this is
+A daily fixed-income and credit risk monitor for a bank-style bond portfolio, built on real public data, with AI commentary that is verified against computed numbers. It's a portfolio project for the BNY "Asset-Side AI Strategy" role (CIO / Credit Services Lending), whose posting stresses: applying AI to investment research, credit analysis, portfolio monitoring and reporting; **verifying AI outputs against source data and established analytical methods**; and documenting assumptions and limitations.
+
+**Core principle: the LLM never does math.** The QuantLib engine computes every number. Agents read numbers only through tools. A verifier blocks any claim not backed by a tool output.
+
+The task plan is in **PLAN.md**. Work through it in order, and tick the checkboxes as you go.
+
+## Commands
+```bash
+source .venv/bin/activate
+pytest -q                               # must stay green (20 tests after Phase 0)
+python -m fimon.cli all                 # fetch -> validate -> fundcheck -> risk for today
+python -m fimon.cli fetch --date YYYY-MM-DD          # backfill a past business day (historical endpoint)
+python -m fimon.cli fundcheck [--date YYYY-MM-DD]    # LQD duration/OAS vs published fund analytics
+python -m fimon.cli fetch --lqd <csv> --govt <csv>   # if iShares blocks scripted download
+python -m fimon.cli validate|risk [--date YYYY-MM-DD]
+```
+
+## Layout
+```
+fimon/data/sources.py   loaders: Treasury par curve XML, iShares holdings CSV, FRED OAS CSV, SEC XBRL
+fimon/engine/bonds.py   BondSpec + per-bond analytics (yield, mod/mac duration, convexity, DV01)
+fimon/engine/curve.py   TreasuryCurve (par -> log-linear discount), key-rate bumps, G/z-spread
+fimon/engine/risk.py    Portfolio: summary, full-reval scenarios, key-rate DV01, bucket hedge
+fimon/portfolio.py      holdings -> BondSpecs, coupon snapping, model portfolio ($600mm GOVT + $400mm LQD)
+fimon/validate.py       engine vs iShares-published YTM/mod duration, mismatch classifier, fund-level check
+fimon/cli.py            fetch / validate / risk / all
+data/snapshots/<date>/  inputs per day (git-ignored)
+reports/<date>/         outputs per day (git-ignored)
+data/sample/            186-bond real sample for offline work (git-ignored)
+```
+
+## Hard rules
+- **Never commit `data/` or `reports/`.** iShares data is for personal, non-commercial use only, and ICE/FRED data is copyrighted. Code only.
+- **No number in any brief, slide or README may come from an LLM.** It has to trace to an engine or tool output.
+- **Don't hide mismatches.** A mismatch is "explained" only if a specific, testable structure reproduces the benchmark; otherwise it stays "unexplained".
+- **Use full revaluation for scenario P&L**, not duration approximations.
+- **Add tests for every new engine function.** Keep `pytest -q` green.
+- **Keep the README honest.** It leads with evaluation results; label sample numbers as sample.
+
+## Gotchas already learned (don't rediscover these)
+- **iShares holdings URL** is `https://www.ishares.com/us/products/{pid}/{slug}/latest-holdings.csv` (LQD pid 239566, GOVT 239468). The old `1467271812596.ajax` URL returns an HTML page. File layout: 8 header lines (`Fund Holdings as of,"Dec 11, 2026"`), a blank line, the table starting `Name,...`, a blank line, then a legal disclaimer.
+- **Historical holdings work** via `sources.ISHARES_HIST` (`get-fund-document?...asOfDate=YYYYMMDD`). It returns the **same CSV** as `latest-holdings.csv` (not Excel), and was identical for 11 Dec 2026. Use `fetch --date`.
+- **iShares analytics settle T+0** (on the as-of date). Validation uses `ISHARES_SETTLEMENT_DAYS = 0`; risk keeps T+1. With T+1, short discount Treasuries are off by 2–4bp and bonds with a coupon between trade and T+1 are off in duration.
+- **iShares YTM can lag its own price** (Japanese/Australian issuers). The classifier's stale-price rule needs the prior snapshot; `run_validate` picks it up automatically.
+- **New issues can have a long first coupon**; the file doesn't say which. `BondSpec.long_first_coupon` merges the short stub. It's a validator rule only: making it the default breaks real short-stub bonds (Baker Hughes, Energy Transfer).
+- **Fund-level analytics** (effective duration `modelOad`, OAS, avg YTM) are JSON embedded in the iShares product page, dated **one business day behind** holdings. `fetch` saves them to `data/snapshots/<their date>/fund_LQD.json`.
+- **FRED drops spoofed-browser and unknown custom User-Agents.** The stock `python-requests` UA works (`FRED_UA`).
+- **iShares rounds coupons to 2dp** (1.375 -> 1.38). Treasury coupons are snapped to the nearest 1/8 in `snap_coupon`; corporate coupons can't be restored.
+- **Bank fixed-to-float bonds:** iShares prices them to a call date one year before maturity. The validator detects this, and `apply_call_adjustments` re-models them to that date.
+- **STRIPS:** iShares' "Mod. Duration" uses annual compounding, so ours is compared with their effective duration instead.
+- **Treasury curve:** the 1.5-month bill duplicates the 2-month pillar, so it's skipped. Use log-linear discount: cubic schemes make key-rate bumps non-local.
+- **Month-end maturities** need `endOfMonth=True` in the QuantLib Schedule (already handled), and the accrual date is passed as the issue date so first-coupon stubs are correct.
+- **QuantLib 1.4x API:** `ql.BondFunctions.bondYield(bond, ql.BondPrice(px, ql.BondPrice.Clean), dc, comp, freq)`; price from yield is `bond.dirtyPrice(y, dc, comp, freq)`.
+- **FRED** `fredgraph.csv?id=SERIES` returns columns `observation_date,SERIES`. ICE series only have about 3 years of history.
+- **SEC XBRL tags change over time:** Apple stopped tagging `InterestExpense` after FY2023. Use the `XBRL_TAGS` fallbacks in `sources.py`, and report "not available" instead of estimating. SEC requires a User-Agent with a contact email (`SEC_USER_AGENT` in `.env`) and allows at most 10 requests per second.
+- **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
+
+## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)
+- Validation: 87.8% match (Treasuries 100%, corporates 86.9%), with matched MAE of 0.33bp YTM and 0.0035y duration. 11.7% explained (365 call-1y, 31 stale price, 5 long first coupon, 2 option flag), 0.5% unexplained (18 bonds).
+- LQD fund check (2026-12-10): reconstructed effective duration 7.588 vs published 7.589; z-spread 104.6bp vs OAS 100.8bp.
+- Risk: MV $1,010mm, yield 5.35%, mod duration 6.45, DV01 $651k (full reval $657k), CS01 $313k. +100bp gives −$61.7mm; −100bp gives +$70.3mm.
+
+## Sample-run reference numbers (186 bonds, 2026-12-11; before the T+0 fix)
+- Validation: 89.8% match (Treasuries 98.2%, corporates 86.0%), with matched MAE of 0.35bp YTM and 0.007y duration. 8.6% explained, 1.6% unexplained.
+- Risk: MV $1,010mm, yield 5.34%, mod duration 6.38, DV01 $644k (full reval $650k), CS01 $317k. +100bp gives −$61.0mm; −100bp gives +$69.6mm.
