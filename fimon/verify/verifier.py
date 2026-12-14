@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import logging
 import re
 from dataclasses import asdict, dataclass, replace
 from typing import Literal
@@ -14,6 +15,8 @@ from ..agents.ledger import CostCapExceeded, EvidenceLedger
 from ..agents.llm import ModelCallFailed
 from . import wording
 from .claims import Claim, Extraction, Unit, citations, extract_numbers, has_causal_language, sentences
+
+log = logging.getLogger(__name__)
 
 _ENTITY_FIELDS = ("issuer", "ticker", "sec_title", "sector", "tenor", "asset_type", "name")
 _TENOR = re.compile(r"(?<!\d)(?:\d+(?:\.\d+)?[ym]|\d+s\d+s)(?!\d)", re.IGNORECASE)
@@ -556,6 +559,36 @@ def _covered(quantity: str, line: str, anchored: set[float]) -> bool:
     return all(any(abs(float(n.replace(",", "")) - abs(v)) < 1e-9 for v in anchored) for n in numbers)
 
 
+def _drop_unknown_ids(extraction: Extraction, lines: list[str], n_anchors: int) -> Extraction:
+    """Items that point at a sentence or anchor that doesn't exist are dropped one by one, not
+    the whole extraction (a live run lost all three drafts' extractions to one bad id each).
+    Every number is still checked through its own anchor, which fails closed without a reading;
+    causal sentences are also found from their wording. A misplaced quote moves to the sentence
+    that contains it. Dropped items are logged."""
+    ok = lambda i: isinstance(i, int) and 0 <= i < len(lines)
+    dropped = [f"numeric anchor {c.anchor}" for c in extraction.numeric if not 0 <= c.anchor < n_anchors]
+    dropped += [f"directional sentence {c.sentence}" for c in extraction.directional if not ok(c.sentence)]
+    dropped += [f"causal sentence {i}" for i in extraction.causal if not ok(i)]
+    unparsed = []
+    for u in extraction.unparsed:
+        idx = u if isinstance(u, int) else u.sentence
+        if ok(idx):
+            unparsed.append(u)
+        elif not isinstance(u, int) and (home := next((i for i, line in enumerate(lines)
+                                                       if u.quantity.casefold() in line.casefold()), None)) is not None:
+            unparsed.append(u.model_copy(update={"sentence": home}))
+        else:
+            dropped.append(f"unparsed sentence {idx}")
+    if dropped:
+        log.warning("claim extraction: dropped %d item(s) with unknown ids (%d sentences, %d anchors): %s",
+                    len(dropped), len(lines), n_anchors, ", ".join(dropped[:10]))
+    return extraction.model_copy(update={
+        "numeric": [c for c in extraction.numeric if 0 <= c.anchor < n_anchors],
+        "directional": [c for c in extraction.directional if ok(c.sentence)],
+        "causal": [i for i in extraction.causal if ok(i)],
+        "unparsed": unparsed})
+
+
 def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Finding], str | None]:
     """Extract claim context once and judge all supported-by-citation causes in one call."""
     lines = sentences(draft)
@@ -572,15 +605,10 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
                           if eid in evidence}}
     try:
         extraction = _request(invoke, "claim_extraction", _EXTRACT, payload, Extraction)
+        extraction = _drop_unknown_ids(extraction, lines, len(anchors))
         contexts = {}
         for context in extraction.numeric:
-            if not 0 <= context.anchor < len(anchors):
-                raise ValueError(f"unknown anchor {context.anchor}")
             contexts.setdefault(context.anchor, context)
-        ids = [c.sentence for c in extraction.directional] + extraction.causal
-        ids += [u if isinstance(u, int) else u.sentence for u in extraction.unparsed]
-        if any(idx < 0 or idx >= len(lines) for idx in ids):
-            raise ValueError("unknown sentence")
     except CostCapExceeded as error:
         return [Finding(Claim(draft), "unsupported", "Cost cap stopped claim extraction")], str(error)
     except ModelCallFailed as error:

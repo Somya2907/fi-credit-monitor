@@ -523,3 +523,22 @@ def test_directional_item_without_direction_is_dropped_alone():
         {"sentence": 1, "field": "a", "direction": "down"}, {"sentence": 2, "field": "b", "direction": None},
         {"sentence": 3, "field": "c", "direction": "sideways"}]})
     assert [d.sentence for d in ex.directional] == [1]
+
+
+def test_unknown_ids_are_dropped_one_by_one(caplog):
+    from fimon.verify.claims import Extraction
+    from fimon.verify.verifier import _drop_unknown_ids
+
+    lines = ["Yields fell 5 bp [E3].", "Spreads widened [E1]."]
+    ex = Extraction.model_validate({
+        "numeric": [{"anchor": 0, "field": "a"}, {"anchor": 7, "field": "b"}],
+        "directional": [{"sentence": 1, "direction": "up"}, {"sentence": 40, "direction": "down"}],
+        "causal": [0, 99],
+        "unparsed": [{"sentence": 55, "quantity": "widened"}, {"sentence": 66, "quantity": "nowhere"}, 1, 77]})
+    with caplog.at_level("WARNING"):
+        out = _drop_unknown_ids(ex, lines, n_anchors=1)
+    assert [c.anchor for c in out.numeric] == [0]
+    assert [c.sentence for c in out.directional] == [1]
+    assert out.causal == [0]
+    assert [u if isinstance(u, int) else (u.sentence, u.quantity) for u in out.unparsed] == [(1, "widened"), 1]
+    assert "dropped 5 item(s)" in caplog.text and "directional sentence 40" in caplog.text
