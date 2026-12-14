@@ -139,6 +139,10 @@ _TENOR_KEY = re.compile(r"\d+(?:\.\d+)?[ym]")
 _SLOPE = re.compile(r"\d+s\d+s")
 
 
+_NUMBER_WORD = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|hundred|thousand|"
+    r"dozens?|both|half|twice|double|triple|single|several|couple|pair|handful)\b", re.IGNORECASE)
 _MOVES = {"spread", "basi", "yield"}         # singular forms: _singular("basis") is "basi"
 
 
@@ -209,7 +213,7 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
     if claim.kind == "direction" and named and all(item.unit.startswith("usd") for item in named):
         # "Spreads widened" paired with spread P&L (negative when spreads widen): check the
         # move on that quantity's own bp change fields; every one must agree.
-        words = {_singular(w) for w in _entity_key(f"{claim.entity or ''} {claim.text}").split()} & _MOVES
+        words = {_singular(w) for w in _entity_key(claim.entity or "").split()} & _MOVES
         own = [item for item in cited if item.unit == "bp" and _SIGNED_FIELD.search(item.field)
                and words & {_singular(w) for w in re.split(r"[._]", item.field.casefold())}]
         if own:
@@ -336,6 +340,8 @@ def _covered(quantity: str, line: str, anchored: set[float]) -> bool:
     tenor or slope label). A quote not in the sentence, or a quantity in words, stays flagged."""
     if quantity.casefold() not in line.casefold():
         return False
+    if not re.search(r"\d", quantity) and not _NUMBER_WORD.search(quantity):
+        return True     # "negative", "not available", "most stressed": no quantity to anchor
     text = _SLOPE.sub(" ", quantity)
     text = re.sub(r"(?<![\w.])\d+[\s-]*(?:y|yr|year|m|month)s?\b", " ", text, flags=re.IGNORECASE)
     numbers = re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", text)     # not DV01, CS01, E7

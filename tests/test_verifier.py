@@ -244,6 +244,7 @@ def test_range_without_scope_falls_back_to_endpoint_checks(curve_ledger):
     ("two issuers", True),         # a count in words is not anchored
     ("3 bp", True),                # not in the sentence: the report is not dropped
     ("DV01", False),               # a metric name, not a quantity
+    ("slope held", False),         # words without a number: nothing to anchor
 ])
 def test_unparsed_reports_are_checked_against_the_anchors(curve_ledger, quantity, flagged):
     sentence = "The 2s10s slope held while two issuers and the 5y fell 5 bp, moving DV01 [E1]."
@@ -290,6 +291,25 @@ def test_spread_direction_paired_with_pnl_uses_the_bp_change(text, direction, st
                                            "treasury_basis_bp_by_maturity_y": {"1.6": 2.6, "8.7": 1.8}})
     evidence = {e["id"]: _values(e["output"]) for e in led.entries}
     field = "portfolio.basis_usd_mm" if "basis" in text else "portfolio.spread_usd_mm"
-    claim = Claim(text, entity=text.split()[0], direction=direction, cited_evidence=("E1",), field=field,
+    entity = "Treasury basis" if "basis" in text else "Spreads"
+    claim = Claim(text, entity=entity, direction=direction, cited_evidence=("E1",), field=field,
                   kind="direction")
     assert verify_claim(claim, evidence).status == status
+
+
+def test_spread_rule_uses_the_entity_not_the_sentence():
+    led = EvidenceLedger()
+    led.record("run_scenario", {}, {"shock": {"spread_shift_bp": 0.0},
+                                    "pnl_by_asset_type_usd_mm": {"treasury": 17.58}})
+    evidence = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = Claim("Under 60% spread widening, Treasuries gain $17.58mm [E1].", entity="Treasuries",
+                  direction="up", cited_evidence=("E1",), field="pnl_by_asset_type_usd_mm.treasury",
+                  kind="direction")
+    assert verify_claim(claim, evidence).status == "verified"
+
+
+def test_extraction_ignores_stray_keys(ledger):
+    invoke, _ = invoke_responses({"numeric": [{"anchor": 0, "field": "portfolio.total_usd_mm", "unit": "usd_mm"}],
+                                  "directional": [], "causal": [], "notes": "x"})
+    findings, _ = verify_draft("Portfolio gained $1.09mm [E4].", ledger, invoke)
+    assert [f.status for f in findings] == ["verified"]

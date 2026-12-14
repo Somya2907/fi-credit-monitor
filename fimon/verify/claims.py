@@ -53,7 +53,7 @@ class Claim:
 
 
 class NumericContext(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")    # a stray key ("unit") must not void the extraction
     anchor: int
     field: str = ""          # a hint; range endpoints are often given only a scope
     entity: str | None = None
@@ -62,7 +62,7 @@ class NumericContext(BaseModel):
 
 
 class DirectionContext(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     field: str
     sentence: int
     entity: str | None = None
@@ -70,13 +70,13 @@ class DirectionContext(BaseModel):
 
 
 class UnparsedQuantity(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     sentence: int
     quantity: str           # the exact words in the sentence, so code can check the report
 
 
 class Extraction(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     numeric: list[NumericContext]
     directional: list[DirectionContext]
     causal: list[int]
