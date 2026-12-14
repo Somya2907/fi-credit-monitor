@@ -143,6 +143,8 @@ _NUMBER_WORD = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
     r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|hundred|thousand|"
     r"dozens?|both|half|twice|double|triple|single|several|couple|pair|handful)\b", re.IGNORECASE)
+_WIDEN = re.compile(r"\b(?:widen\w*|wider|cheapen\w*|cheaper)\b", re.IGNORECASE)
+_TIGHTEN = re.compile(r"\b(?:tighten\w*|tighter|richen\w*|richer)\b", re.IGNORECASE)
 _MOVES = {"spread", "basi", "yield"}         # singular forms: _singular("basis") is "basi"
 
 
@@ -216,13 +218,25 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
         words = {_singular(w) for w in _entity_key(claim.entity or "").split()} & _MOVES
         own = [item for item in cited if item.unit == "bp" and _SIGNED_FIELD.search(item.field)
                and words & {_singular(w) for w in re.split(r"[._]", item.field.casefold())}]
-        if own:
-            agree = all(_direction(item.value) == claim.direction for item in own)
+        # The sentence's own move word decides when it is unambiguous ("cheapening" is up even
+        # if the extractor said "down" for the loss). Otherwise "down" may describe the P&L or
+        # the move, and either consistent reading is accepted.
+        widen, tighten = bool(_WIDEN.search(claim.text)), bool(_TIGHTEN.search(claim.text))
+        word = "up" if widen and not tighten else "down" if tighten and not widen else None
+        pnl_agrees = all(_direction(item.value) == claim.direction for item in named)
+        if own and (word or not pnl_agrees):
+            agree = all(_direction(item.value) == (word or claim.direction) for item in own)
             return Finding(claim, "verified" if agree else "mismatch",
                            f"All {len(own)} bp change fields of the quantity agree" if agree
                            else "The claimed direction disagrees with the signed evidence")
     if not named:
-        return _check(claim, cited, cited, hinted=False)
+        finding = _check(claim, cited, cited, hinted=False)
+        if finding.status != "verified" and claim.field and not any(
+                item.field.casefold() == claim.field.casefold() for item in cited):
+            # Usually a wrong citation: say so, so a revision can fix the citation.
+            finding = replace(finding, reason=f"{finding.reason}; the cited entries "
+                              f"({', '.join(claim.cited_evidence)}) have no field {claim.field}")
+        return finding
     finding = _check(claim, named, cited, hinted=True)
     if finding.reason.startswith("The cited record does not match"):
         # The hint chose the wrong list for this entity (an issuer under "widest" that is
@@ -366,9 +380,11 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
                           if eid in evidence}}
     try:
         extraction = _request(invoke, "claim_extraction", _EXTRACT, payload, Extraction)
-        contexts = {c.anchor: c for c in extraction.numeric}
-        if sorted(c.anchor for c in extraction.numeric) != list(range(len(anchors))):
-            raise ValueError("each numeric anchor must have exactly one interpretation")
+        contexts = {}
+        for context in extraction.numeric:
+            if not 0 <= context.anchor < len(anchors):
+                raise ValueError(f"unknown anchor {context.anchor}")
+            contexts.setdefault(context.anchor, context)
         ids = [c.sentence for c in extraction.directional] + extraction.causal
         ids += [u if isinstance(u, int) else u.sentence for u in extraction.unparsed]
         if any(idx < 0 or idx >= len(lines) for idx in ids):
@@ -385,9 +401,13 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
     for idx, (line, claim) in enumerate(anchors):
         if idx in done:
             continue
+        if idx not in contexts:     # the extractor skipped it: this anchor alone fails closed
+            findings.append(Finding(claim, "unsupported", "The claim extraction gave this number no interpretation"))
+            continue
         context = contexts[idx]
         claim = replace(claim, field=context.field, entity=context.entity, direction=context.direction)
-        if claim.range_part == "low" and idx + 1 < len(anchors) and anchors[idx + 1][0] == line:
+        if (claim.range_part == "low" and idx + 1 < len(anchors) and anchors[idx + 1][0] == line
+                and idx + 1 in contexts):
             other = contexts[idx + 1]
             high = replace(anchors[idx + 1][1], field=other.field, entity=other.entity,
                            direction=other.direction or claim.direction)

@@ -163,7 +163,7 @@ def test_missing_model_results_fail_closed(ledger):
     invoke, _ = invoke_responses({"numeric": [], "directional": [], "causal": []})
     findings, _ = verify_draft("Acme widened 4bp [E1].", ledger, invoke)
     assert findings[0].status == "unsupported"
-    assert "incomplete" in findings[0].reason
+    assert "no interpretation" in findings[0].reason
 
 
 def test_unparsed_quantity_and_direction_without_number(ledger):
@@ -283,6 +283,9 @@ def test_misplaced_unparsed_quote(curve_ledger, draft, flagged):
     ("Spreads widened, costing money [E1].", "up", "verified"),
     ("Spreads tightened [E1].", "down", "mismatch"),
     ("Treasury basis cheapened [E1].", "up", "verified"),
+    ("Treasury basis cheapened (a loss) [E1].", "down", "verified"),     # "down" read as the P&L
+    ("Treasury basis richened (a loss) [E1].", "down", "mismatch"),      # the word is checked
+    ("Spreads tightened, a loss [E1].", "down", "mismatch"),
 ])
 def test_spread_direction_paired_with_pnl_uses_the_bp_change(text, direction, status):
     led = EvidenceLedger()
@@ -313,3 +316,15 @@ def test_extraction_ignores_stray_keys(ledger):
                                   "directional": [], "causal": [], "notes": "x"})
     findings, _ = verify_draft("Portfolio gained $1.09mm [E4].", ledger, invoke)
     assert [f.status for f in findings] == ["verified"]
+
+
+def test_skipped_anchor_fails_alone_and_wrong_citation_is_named(ledger):
+    invoke, _ = invoke_responses({"numeric": [{"anchor": 0, "field": "portfolio.total_usd_mm"},
+                                              {"anchor": 2, "field": "tenor_change_bp.10Y", "entity": "10y",
+                                               "direction": "down"}],
+                                  "directional": [], "causal": []})
+    draft = "Portfolio gained $1.09mm and curve $2.91mm [E4]. The 10y fell 4.4 bp [E4]."
+    findings, _ = verify_draft(draft, ledger, invoke)
+    assert [f.status for f in findings] == ["verified", "unsupported", "mismatch"]
+    assert "no interpretation" in findings[1].reason
+    assert "the cited entries (E4) have no field tenor_change_bp.10Y" in findings[2].reason
