@@ -9,7 +9,8 @@ text around the number). Those readings are re-checked against the run's own led
 verifier change can be tested on real drafts before paying for a live brief. Limits: a live
 run's extractor may read a sentence differently; causal judgments, unanchored-quantity flags
 and wording-rule findings keep their recorded verdicts; group and range scopes are not
-stored, so those are re-checked only when the text names a curve segment.
+stored in records before 2026-12-15, so for those runs they are re-checked only when the text
+names a curve segment; newer records keep the scope each group and range was checked over.
 
 To compare with an older verifier, run this file with PYTHONPATH pointing at a checkout of
 that version (missing functions fall back to "no check"), then --compare the two JSON files.
@@ -59,10 +60,10 @@ def recheck_draft(claims: list[dict], outputs: dict[str, dict]) -> list[tuple[st
         if claim.kind == "numeric" and (t := _threshold(claim, evidence)):
             finding = t
         elif field.startswith("group of"):
-            scope = _segment_scope(claim, segments)
+            scope = _segment_scope(claim, segments) or c.get("scope")
             finding = V.verify_group(claim, scope, evidence) if scope else None
         elif field.startswith("range"):
-            scope = _segment_scope(claim, segments)
+            scope = _segment_scope(claim, segments) or c.get("scope")
             j = i + 1 if claim.range_part == "low" else i - 1
             if scope and claim.range_part in ("low", "high") and 0 <= j < len(claims) and claims[j]["text"] == c["text"]:
                 low, high = (claim, _claim(claims[j])) if claim.range_part == "low" else (_claim(claims[j]), claim)

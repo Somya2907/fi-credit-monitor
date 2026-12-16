@@ -77,9 +77,11 @@ class Finding:
     claim: Claim
     status: Literal["verified", "mismatch", "unsupported"]
     reason: str
+    scope: tuple[str, ...] = ()     # fields a group or range was checked over (kept for offline re-checks)
 
     def report(self) -> dict:
-        return {**asdict(self.claim), "status": self.status, "reason": self.reason}
+        out = {**asdict(self.claim), "status": self.status, "reason": self.reason}
+        return out | ({"scope": list(self.scope)} if self.scope else {})
 
     def failure(self) -> dict:
         return {"sentence": self.claim.text, "number": self.claim.number,
@@ -199,6 +201,8 @@ _NEAR_FLAT = re.compile(r"\b(?:little|barely|hardly)\s+(?:changed|moved)\b|\bbar
                         r"\b(?:broadly|roughly|largely|essentially|nearly|mostly|about)\s+(?:unchanged|flat|steady)\b",
                         re.IGNORECASE)
 NEAR_FLAT_BP = 1.0
+_FLAT_TO_SLIGHTLY = re.compile(r"\b(?:unchanged|flat)\s+to\s+slightly\s+(higher|up|wider|firmer|lower|down|tighter|softer)\b",
+                               re.IGNORECASE)
 
 
 def _moves(item: EvidenceValue, direction: str, near_flat: bool) -> bool:
@@ -219,7 +223,12 @@ def _near_flat(claim: Claim) -> bool:
     if not hedged:
         return False
     entity = (claim.entity or "").casefold().strip()
-    return len(clauses) == 1 or bool(entity) and any(entity in c.casefold() for c in hedged)
+    if not entity:
+        # No subject to place the claim: the hedge counts only if no clause also states a
+        # plain "unchanged" or "flat", which the claim might be (then it stays exact).
+        plain = re.compile(r"\b(?:unchanged|flat)\b(?!\s+to\b)", re.IGNORECASE)
+        return not any(plain.search(_NEAR_FLAT.sub("", c)) for c in clauses)
+    return len(clauses) == 1 or any(entity in c.casefold() for c in hedged)
 
 
 def _local_subject(claim: Claim) -> str:
@@ -442,22 +451,27 @@ def _group_clause(claim: Claim) -> tuple[str | None, list[str]]:
     return None, clauses
 
 
-def _group_span(claim: Claim) -> tuple[float, float] | None:
-    """The tenors a group statement covers, when its clause names them: the clause that names
-    the group ('belly and long end ... (2y through 30y); the front end ... (1M through 1y)'), or
-    else the only clause with a span. A span in another clause is not the group's: "rallied
-    from 2y through 30y; front-end tenors were little changed" names no span for the front end."""
+def _group_spans(claim: Claim, scope: list[str]) -> tuple[tuple[float, float] | None, list[tuple[float, float]]]:
+    """(the tenor span of the group, spans the sentence gives to other clauses).
+
+    The group's span is in the clause that names the group ('belly and long end ... (2y through
+    30y); the front end ... (1M through 1y)'). A span in another clause is not the group's, and
+    its tenors are not in the group: "rallied from 2y through 30y; front-end tenors were little
+    changed" names no span for the front end. When no clause names the group (the extractor gave
+    no entity), the sentence's only span is the group's unless the sentence has several clauses
+    and the span holds less than half the extracted scope: then it belongs to another clause."""
     own, others = _group_clause(claim)
+    spans = [sp for c in others if (sp := wording.tenor_span(c))]
     if own is not None:
-        return wording.tenor_span(own)
-    spans = [c for c in others if wording.tenor_span(c)]
-    return wording.tenor_span(spans[0]) if len(spans) == 1 else None
-
-
-def _excluded_spans(claim: Claim) -> list[tuple[float, float]]:
-    """Spans the sentence gives to other clauses: their tenors are not in this group."""
-    own, others = _group_clause(claim)
-    return [sp for c in others if (sp := wording.tenor_span(c))] if own is not None else []
+        return wording.tenor_span(own), spans
+    if len(spans) != 1:
+        return None, []
+    span = spans[0]
+    years = [y for f in scope if (y := wording.tenor_years(f.rsplit(".", 1)[-1])) is not None]
+    inside = sum(span[0] - 1e-9 <= y <= span[1] + 1e-9 for y in years)
+    if len(others) > 1 and years and 2 * inside < len(years):
+        return None, [span]
+    return span, []
 
 
 def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[EvidenceValue]]) -> Finding | None:
@@ -468,7 +482,8 @@ def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[Eviden
     fields = {f.casefold() for f in scope}
     values = [item for eid in claim.cited_evidence for item in evidence[eid]
               if item.field.casefold() in fields and _SIGNED_FIELD.search(item.field)]
-    if span := _group_span(claim):
+    span, excluded = _group_spans(claim, scope)
+    if span:
         # The text names the group's tenors ("fell 3–5 bp from 2y through 30y"): code sets the
         # scope, from every cited field of the same kind inside the span.
         families = {f.rsplit(".", 1)[0] for f in fields if "." in f}
@@ -478,20 +493,26 @@ def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[Eviden
                    and span[0] - 1e-9 <= y <= span[1] + 1e-9]
         if len(in_span) >= 2:
             values = in_span
-    elif excluded := _excluded_spans(claim):
+    elif excluded:
         inside = lambda y: any(lo - 1e-9 <= y <= hi + 1e-9 for lo, hi in excluded)
         values = [item for item in values if (y := wording.tenor_years(item.field.rsplit(".", 1)[-1])) is None
                   or not inside(y)]
     if len(values) < 2:
         return None
     claim = replace(claim, field=f"group of {len(values)} fields")
-    if claim.direction == "flat" and (far := wording.flat_to(claim.text)) is not None:
+    own, _ = _group_clause(claim)
+    far = wording.flat_to(claim.text) if claim.direction == "flat" else None
+    phrase = f"unchanged to {far:+g} bp" if far is not None else ""
+    if claim.direction == "flat" and far is None and (m := _FLAT_TO_SLIGHTLY.search(own or claim.text)):
+        # "flat to slightly higher": a one-sided range from zero, up to the near-flat limit
+        far = NEAR_FLAT_BP if m[1].casefold() in ("higher", "up", "wider", "firmer") else -NEAR_FLAT_BP
+        phrase = f"{m[0]}, i.e. 0 to {far:+g} bp"
+    if far is not None:
         # "unchanged to +1 bp": a range from zero, not a flat claim
         lo, hi = sorted((0.0, far))
         outside = [item for item in values if not lo - 0.5 <= item.value <= hi + 0.5]
         if outside:
-            return Finding(claim, "mismatch", f"{outside[0].field} = {outside[0].value} is outside "
-                                              f"'unchanged to {far:+g} bp'")
+            return Finding(claim, "mismatch", f"{outside[0].field} = {outside[0].value} is outside '{phrase}'")
         return Finding(claim, "verified", f"All {len(values)} fields lie between 0 and {far:+g} bp")
     near = _near_flat(claim)
     for item in values:
@@ -809,16 +830,17 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             bounded = verify_range(replace(claim, value=0.0, number="0"), claim, context.scope, evidence,
                                    bound=True)
             if bounded:
-                findings.extend(bounded[1:])
+                findings.extend(replace(f, scope=tuple(context.scope)) for f in bounded[1:])
                 continue
         if (claim.range_part == "low" and idx + 1 < len(anchors) and anchors[idx + 1][0] == line
                 and idx + 1 in contexts):
             other = contexts[idx + 1]
             high = replace(anchors[idx + 1][1], field=other.field, entity=other.entity,
                            direction=claim.direction if verb else other.direction or claim.direction)
-            ranged = verify_range(claim, high, segment or [*context.scope, *other.scope], evidence)
+            range_scope = segment or [*context.scope, *other.scope]
+            ranged = verify_range(claim, high, range_scope, evidence)
             if ranged:
-                findings.extend(ranged)
+                findings.extend(replace(f, scope=tuple(dict.fromkeys(range_scope))) for f in ranged)
                 done.add(idx + 1)
                 continue
         findings.append(verify_claim(claim, evidence))
@@ -849,7 +871,8 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
         claim = Claim(line, entity=context.entity, direction=context.direction, cited_evidence=citations(line),
                       field=context.field, kind="direction")
         scope = _segment_scope(claim, cited_segments(claim)) or context.scope
-        findings.append(verify_group(claim, scope, evidence) or verify_claim(claim, evidence))
+        group = verify_group(claim, scope, evidence)
+        findings.append(replace(group, scope=tuple(scope)) if group else verify_claim(claim, evidence))
 
     findings.extend(_wording_findings(lines, evidence, {e['id']: e['output'] for e in ledger.entries}))
     causal = set(extraction.causal) | {idx for idx, line in enumerate(lines) if has_causal_language(line)}

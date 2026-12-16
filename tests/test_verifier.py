@@ -763,3 +763,52 @@ def test_offline_recheck_rescores_a_recorded_draft(tmp_path):
     old = {"runA": [[[c["status"], c["reason"]] for c in claims]]}
     changes = compare(old, json.loads(json.dumps(new)), tmp_path)
     assert [(c["number"], c["was"][0], c["now"][0]) for c in changes] == [("4x", "mismatch", "verified")]
+
+
+# Live run 6 (2026-12-15): the extractor gave the front-end group no entity
+LIVE6 = "- The belly-to-long-end of the curve rallied 3–5 bp across 2y through 30y; the front end was {} [E1]."
+
+
+@pytest.mark.parametrize("wording_, curve, status, reason", [
+    # the live sentence: false because the 1y fell 1 bp, and now failed for that reason (not the 2y)
+    ("flat to slightly higher", {}, "mismatch", "1Y = -1.0 is outside 'flat to slightly higher"),
+    ("flat to slightly higher", {"1Y": 0.0}, "verified", "between 0 and +1 bp"),
+    ("little changed", {}, "verified", "within 1 bp"),
+    ("unchanged", {}, "mismatch", "3M = 1.0 does not move flat"),
+    # a plain "unchanged" elsewhere in the sentence keeps a subject-less claim exact
+    ("little changed and the 2s10s unchanged", {}, "mismatch", "does not move flat"),
+])
+def test_group_without_entity_ignores_another_clauses_span(wording_, curve, status, reason):
+    from fimon.verify.verifier import verify_group
+
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, {"tenor_change_bp": _DEC11_CURVE | curve})
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = Claim(LIVE6.format(wording_), entity=None, direction="flat", cited_evidence=("E1",), kind="direction")
+    finding = verify_group(claim, _FRONT, ev)
+    assert finding.status == status and reason in finding.reason
+
+
+def test_single_clause_span_still_overrides_a_wrong_scope():
+    """One clause: the span is the group's even if the extracted scope is mostly outside it."""
+    from fimon.verify.verifier import verify_group
+
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, {"tenor_change_bp": _DEC11_CURVE})
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = Claim("Yields fell from 2y through 30y [E1].", direction="down", cited_evidence=("E1",), kind="direction")
+    assert verify_group(claim, _FRONT, ev).status == "verified"
+
+
+def test_group_and_range_findings_record_their_scope(curve_ledger):
+    """Run records keep the scope each group and range was checked over, so evals.recheck can
+    re-check them offline (older records lack it)."""
+    draft = "Yields fell 3–5 bp across the curve [E1]. The front end was little changed [E1]."
+    numeric = [{"anchor": i, "field": "tenor_change_bp.2Y", "direction": "down", "scope": ALL_TENORS} for i in (0, 1)]
+    directional = [{"sentence": 1, "entity": "front end", "direction": "flat",
+                    "scope": ["tenor_change_bp.2Y", "tenor_change_bp.3Y"]}]
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": directional, "causal": []})
+    findings, _ = verify_draft(draft, curve_ledger, invoke)
+    reports = [f.report() for f in findings]
+    assert reports[0]["scope"] == ALL_TENORS and reports[1]["scope"] == ALL_TENORS
+    assert reports[2]["scope"] == ["tenor_change_bp.2Y", "tenor_change_bp.3Y"]
