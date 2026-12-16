@@ -21,7 +21,7 @@ All results come from the full universe of 3,442 real bonds on 10–11 Dec 2026,
 | **Causal judge** | Agreement with reference labels on 50 claims | **92%, Cohen's κ 0.84**. All 4 misses were the judge being too lenient. The labels came from two LLM reviewers, not a human |
 | **Writer** | Errors in first drafts, before verification | **1.8 material errors per 100 claims** (11 drafts, adjudicated by Claude) |
 | **Published briefs** | Errors that got through the verifier | 1 material + 1 minor in 3 briefs (Phase 4 verifier); none in the 2 most recent |
-| **Run health** | 16 logged live runs | 6 published, 10 blocked. Median **$0.52** and **121 s** per run. Latest: **blocked**, $0.70, 159 s, 101 / 105 claims verified in the final draft; all 4 failures were verifier false alarms ([details](docs/agents.md)) |
+| **Run health** | 17 logged live runs | 7 published, 10 blocked. Median **$0.52** and **121 s** per run. Latest: published, **$0.51**, 113 s, **114 / 114 claims verified**, one revision. The run before it was blocked by verifier false alarms, fixed since ([details](docs/agents.md)) |
 
 `python -m evals.run_all` prints the evaluation table from the saved results without calling a model.
 
