@@ -331,7 +331,7 @@ def get_issuer_fundamentals(st: EngineState, issuer: str) -> dict:
 
 def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label: str) -> dict:
     """Evaluate `expression` over ledger references (see Calc). Raises CalcError."""
-    env, echo, records = {}, [], []
+    env, echo, records, signed = {}, [], [], []
     for name, spec in inputs.items():
         if not name.isidentifier() or name in _calc.FUNCS:
             raise _calc.CalcError(f"input name {name!r} must be an identifier other than a function name")
@@ -344,12 +344,13 @@ def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label
             raise _calc.CalcError(f"{name} = {spec['ref']}.{spec['path']}: {e}") from None
         env[name] = _calc.bind(raw, _calc.ref_unit(entry["output"], keys))
         records.append(_calc.record_labels(entry["output"], spec["path"]))
+        signed.append(_calc.is_signed(keys))
         val, u = env[name]
         shown = {"symbol": name, "ref": spec["ref"], "path": spec["path"]}
         if u == _calc.LABEL:
             shown["kind"] = f"list of {len(val)} items"
         else:
-            shown[_calc.value_key(u, isinstance(val, list))] = val
+            shown[_calc.value_key(u, isinstance(val, list), signed[-1])] = val
         echo.append(shown)
     value, inferred = _calc.evaluate(expression, env)
     _calc.check_unit(inferred, unit)
@@ -360,7 +361,8 @@ def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label
     # The result belongs to a record (issuer, sector) only if every input is that record's
     # own value; then it carries the record's labels, so the verifier binds it to that name.
     same = records[0] if records[0] and all(r == records[0] for r in records) else {}
-    return {"label": label, "expression": expression, **same, _calc.value_key(unit): value, "inputs": echo}
+    key = _calc.value_key(unit, signed=_calc.result_signed(expression, unit, signed))
+    return {"label": label, "expression": expression, **same, key: value, "inputs": echo}
 
 
 TOOLS = {

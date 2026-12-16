@@ -39,7 +39,7 @@ Hard rules (a verifier checks every sentence; a brief that fails is not publishe
 cite that entry, e.g. "DV01 is $123,456 [E2]." Cite several entries as [E2, E5].
 - Copy numbers from the evidence. You may round to fewer decimals. Never compute a new number: \
 no sums, differences, ratios, averages or unit conversions. If a number you want isn't in the \
-evidence, write the sentence without it. A calc entry is evidence: its value_* field is a figure \
+evidence, write the sentence without it. A calc entry is evidence: its value_* (or signed_value_*) field is a figure \
 computed by code from the entries it lists; cite the calc entry for it.
 - Key names give units: _usd_mm is $ millions ("$1.09mm"), _usd is dollars, _bp basis points, \
 _pct percent, _x a multiple ("4.33x"), _y years. Negative P&L is a loss.

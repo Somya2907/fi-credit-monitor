@@ -22,7 +22,7 @@ _ENTITY_FIELDS = ("issuer", "ticker", "sec_title", "sector", "tenor", "asset_typ
 _TENOR = re.compile(r"(?<!\d)(?:\d+(?:\.\d+)?[ym]|\d+s\d+s)(?!\d)", re.IGNORECASE)
 _UNITS: tuple[Unit, ...] = ("usd_mm", "usd_bn", "usd", "bp", "pct", "y", "x")
 _TEXT_FIELDS = {"notes", "rules", "universe", "description"}
-_SIGNED_FIELD = re.compile(r"change|pnl|shock|shift|residual|treasury_basis|^portfolio\.|^by_sector\.|^by_asset_type\.")
+_SIGNED_FIELD = re.compile(r"change|pnl|signed_value|shock|shift|residual|treasury_basis|^portfolio\.|^by_sector\.|^by_asset_type\.")
 
 _EXTRACT = """Identify claim context in a portfolio brief. The literal numeric anchors and
 sentence citations were parsed by code. Return compact JSON with keys numeric, directional,
@@ -452,6 +452,11 @@ def _request(invoke, stage: str, instructions: str, payload, schema):
     text = str(response.text).strip()
     if text.startswith("```"):
         text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    if text.startswith("[") and len(schema.model_fields) == 1:
+        # A bare list for a one-list schema ([{...}, {...}] for {"judgments": [...]}): slicing
+        # from the first { to the last } would leave "{...}, {...}", which is not JSON.
+        text = text[:text.rindex("]") + 1] if "]" in text else text
+        return schema.model_validate({next(iter(schema.model_fields)): json.loads(text)})
     if not text.startswith("{") and "{" in text:
         text = text[text.index("{"):text.rindex("}") + 1]     # prose around the JSON object
     return schema.model_validate_json(text)

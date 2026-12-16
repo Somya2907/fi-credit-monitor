@@ -266,6 +266,18 @@ def test_judgment_wrapped_in_prose_is_read(ledger):
     assert [f.status for f in findings] == ["verified"]
 
 
+@pytest.mark.parametrize("wrap", [lambda j: j, lambda j: "```json\n" + j + "\n```"])
+def test_bare_judgment_list_is_read(ledger, wrap):
+    """Live run 2026-12-15: Sonnet returned [{...}, {...}] without the "judgments" key, and
+    every causal claim failed as invalid JSON."""
+    draft = "Portfolio gained because of the curve move [E4]. The total rose because of the curve [E4]."
+    items = [{"id": i, "reason": "Curve contribution was positive.", "supported": True} for i in (0, 1)]
+    responses = iter([json.dumps({"numeric": [], "directional": [], "causal": [0, 1]}),
+                      wrap(json.dumps(items, indent=2))])
+    findings, _ = verify_draft(draft, ledger, lambda stage, msgs: AIMessage(next(responses)))
+    assert [f.status for f in findings] == ["verified", "verified"]
+
+
 @pytest.mark.parametrize("draft,quantity,flagged", [
     ("Curve summary. The 5y fell 5 bp [E1].", "5 bp", False),        # anchored where it occurs
     ("Curve summary. The 5y fell 5 bp [E1].", "four buckets", False),  # not in the brief at all

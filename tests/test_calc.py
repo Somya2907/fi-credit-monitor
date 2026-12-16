@@ -41,19 +41,20 @@ def test_resolve_longest_keys_indexes_and_wildcards(led):
 
 def test_differences_shares_counts_and_units(led):
     r = run(led, "curve + basis", "usd_mm", curve=("E1", "portfolio.curve_usd_mm"), basis=("E1", "portfolio.basis_usd_mm"))
-    assert r["value_usd_mm"] == 1.351 and r["inputs"][0] == {
-        "symbol": "curve", "ref": "E1", "path": "portfolio.curve_usd_mm", "value_usd_mm": 2.909}
+    assert r["signed_value_usd_mm"] == 1.351 and r["inputs"][0] == {   # P&L in, P&L out: signed
+        "symbol": "curve", "ref": "E1", "path": "portfolio.curve_usd_mm", "signed_value_usd_mm": 2.909}
     share = run(led, "s / t * 100", "pct", s=("E1", "portfolio.spread_usd_mm"), t=("E1", "portfolio.total_usd_mm"))
-    assert share["value_pct"] == round(-0.706 / 1.088 * 100, 2)
+    assert share["signed_value_pct"] == round(-0.706 / 1.088 * 100, 2)
     assert run(led, "count_neg(t)", "count", t=("E2", "tenor_change_bp"))["value"] == 2
     assert run(led, "count(w)", "count", w=("E3", "watchlist[*].issuer"))["value"] == 2
-    assert run(led, "min(t)", "bp", t=("E2", "tenor_change_bp"))["value_bp"] == -4.4
+    assert run(led, "min(t)", "bp", t=("E2", "tenor_change_bp"))["signed_value_bp"] == -4.4
     with pytest.raises(C.CalcError, match="not usd, usd_mm or usd_bn"):     # $k has no unit
         run(led, "d / 1000", "usd", d=("E4", "dv01_usd"))
     assert run(led, "m * 1e6", "usd", m=("E4", "market_value_usd_mm"))["value_usd"] == 1010100000
     assert run(led, "d / 1e6", "usd_mm", d=("E4", "dv01_usd"))["value_usd_mm"] == 0.651
-    assert run(led, "b / 100", "pct", b=("E2", "tenor_change_bp.10Y"))["value_pct"] == -0.04
-    assert run(led, "a / b", "x", a=("E1", "portfolio.curve_usd_mm"), b=("E1", "portfolio.total_usd_mm"))["value_x"] == 2.67
+    assert run(led, "b / 100", "pct", b=("E2", "tenor_change_bp.10Y"))["signed_value_pct"] == -0.04
+    assert run(led, "a / b", "x", a=("E1", "portfolio.curve_usd_mm"), b=("E1", "portfolio.total_usd_mm"))["signed_value_x"] == 2.67
+    assert "value_bp" in run(led, "abs(b)", "bp", b=("E2", "tenor_change_bp.10Y"))        # a magnitude: unsigned
 
 
 @pytest.mark.parametrize("expression, unit, why", [
@@ -97,7 +98,7 @@ def test_toolbox_records_calc_with_provenance_and_its_own_budget(state):
                        "b": {"ref": "E1", "path": "portfolio.basis_usd_mm"}}}
     res = tb.call("calc", args)
     p = att["output"]["portfolio"]
-    assert res["output"]["value_usd_mm"] == round(p["curve_usd_mm"] - p["basis_usd_mm"], 3)
+    assert res["output"]["signed_value_usd_mm"] == round(p["curve_usd_mm"] - p["basis_usd_mm"], 3)
     e2 = tb.ledger.get("E2")
     assert e2["source"] == "computed by calc from E1" and e2["as_of"] == e1["as_of"]
     assert "error" in tb.call("calc", {**args, "expression": "a + 7"})        # error, not evidence
@@ -167,3 +168,16 @@ def test_calc_result_belongs_to_the_record_its_inputs_come_from():
     assert claim("Oracle", ("E4",)) == "verified"
     assert claim("Intel", ("E4",)) == "mismatch"            # wrong company no longer passes
     assert claim("Oracle", ("E1", "E4")) == "verified"      # citing the record too no longer fails
+
+
+def test_direction_on_a_signed_calc_result_cited_with_its_source(led):
+    """Live run 2026-12-15: "...reduced the net rates gain to +$1.35mm [E1, E11]" failed because
+    the direction kept only E1's signed fields and the calc value was not one of them."""
+    led.record("calc", {}, run(led, "curve + basis", "usd_mm", curve=("E1", "portfolio.curve_usd_mm"),
+                               basis=("E1", "portfolio.basis_usd_mm")))
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = lambda v, d, cites: verify_claim(Claim("net rates gain", v, "usd_mm", entity="Portfolio", direction=d,
+                                                   field="E5.value_usd_mm", cited_evidence=cites), ev).status
+    assert claim(1.35, "up", ("E1", "E5")) == "verified"
+    assert claim(1.35, "down", ("E1", "E5")) == "mismatch"          # the sign is still checked
+    assert claim(2.91, "up", ("E5",)) == "verified"                  # an echoed input keeps its sign

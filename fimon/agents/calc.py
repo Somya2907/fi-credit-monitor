@@ -17,7 +17,7 @@ import ast
 import math
 import re
 
-from ..verify.verifier import _ENTITY_FIELDS, _field_unit
+from ..verify.verifier import _ENTITY_FIELDS, _SIGNED_FIELD, _field_unit
 
 UNITS = ("usd_mm", "usd", "usd_bn", "bp", "pct", "x", "y", "count")
 FUNCS = ("abs", "min", "max", "sum", "mean", "count", "count_pos", "count_neg", "round")
@@ -244,7 +244,18 @@ def check_unit(inferred: str, declared: str) -> None:
     raise CalcError(f"the expression gives {hint}, not {declared}")
 
 
-def value_key(unit: str, plural: bool = False) -> str:
-    """Output key carrying the unit as the verifier reads it ('value' for a count)."""
-    base = "values" if plural else "value"
+def is_signed(keys: list[str]) -> bool:
+    """A P&L or change field, whose sign the verifier reads as a direction."""
+    return bool(_SIGNED_FIELD.search(".".join(keys)))
+
+
+def result_signed(expression: str, unit: str, inputs_signed: list[bool]) -> bool:
+    """A result is signed if any input is (curve + basis is a P&L), unless it is a count or a magnitude."""
+    return unit != "count" and any(inputs_signed) and not re.search(r"\babs\s*\(", expression)
+
+
+def value_key(unit: str, plural: bool = False, signed: bool = False) -> str:
+    """Output key carrying the unit as the verifier reads it ('value' for a count); a
+    'signed_' prefix marks a P&L or change, so the verifier checks directions against it."""
+    base = ("signed_" if signed and unit not in ("count", LABEL) else "") + ("values" if plural else "value")
     return base if unit in ("count", LABEL) else f"{base}_{unit}"

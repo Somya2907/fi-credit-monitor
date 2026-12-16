@@ -21,7 +21,7 @@ All results come from the full universe of 3,442 real bonds on 10–11 Dec 2026,
 | **Causal judge** | Agreement with reference labels on 50 claims | **92%, Cohen's κ 0.84**. All 4 misses were the judge being too lenient. The labels came from two LLM reviewers, not a human |
 | **Writer** | Errors in first drafts, before verification | **1.8 material errors per 100 claims** (11 drafts, adjudicated by Claude) |
 | **Published briefs** | Errors that got through the verifier | 1 material + 1 minor in 3 briefs (Phase 4 verifier); none in the 2 most recent |
-| **Run health** | 14 logged live runs | 5 published, 9 blocked. Median **$0.52** and **121 s** per run. Latest: published, **$0.50**, 107 s, **97 / 97 claims verified** |
+| **Run health** | 15 logged live runs | 6 published, 9 blocked. Median **$0.52** and **121 s** per run. Latest: published, **$0.51**, 116 s, **104 / 104 claims verified** |
 
 `python -m evals.run_all` prints the evaluation table from the saved results without calling a model.
 
@@ -67,7 +67,7 @@ flowchart LR
 - **Agents** (`fimon/agents/`): a LangGraph graph (monitor → tools → writer → verifier).
   - Tools return JSON with the unit in every key name.
   - Each tool call becomes a ledger entry that the brief cites, with its data source and as-of date.
-  - Derived figures (a difference, a share, a count) come from a `calc` tool that evaluates an expression over references to earlier entries, never typed-in numbers, and checks units. Its result is a ledger entry like any other. *Not yet exercised in a live brief.*
+  - Derived figures (a difference, a share, a count) come from a `calc` tool that evaluates an expression over references to earlier entries, never typed-in numbers, and checks units. Its result is a ledger entry like any other. In its first live brief the monitor made 3 calc calls (curve + basis P&L, the spread share of the total, the watchlist count), and the 6 claims citing them verified.
 - **Verifier** (`fimon/verify/`)
   - **Code checks** numbers, units, directions and entities. It checks ranges and group statements ("front end unchanged") across every tenor they cover, and also checks mixed-basis moves and superlatives.
   - **A separate model** (Claude Sonnet 4.6; the writer is Claude Opus 4.6) identifies which field each number refers to, and judges whether the cited evidence supports each causal claim.
@@ -161,7 +161,7 @@ P&L 12-10 -> 12-11: +$1.088mm = roll +0.443 / curve +2.909 / Treasury basis -1.5
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT; LLM_* settings and a key for the agents
-pytest -q                         # 285 tests, no network or API key needed
+pytest -q                         # 288 tests, no network or API key needed
 python -m fimon.cli all           # fetch -> validate -> fund-level check -> risk -> changes -> credit
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (attribution needs two)
 python -m fimon.cli brief --date 2026-12-11   # agents write reports/<date>/brief.md and summary.pptx
