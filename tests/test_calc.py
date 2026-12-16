@@ -144,3 +144,26 @@ def test_evidence_index_line_shows_calc_and_source():
     assert line == "- **E7** `calc: a - b` (curve minus basis): computed by calc from E1; as of 2026-12-11"
     old = _evidence_line({"id": "E1", "tool": "get_hedge", "args": {}})     # entries saved before provenance
     assert old == "- **E1** `get_hedge()`"
+
+
+def test_calc_result_belongs_to_the_record_its_inputs_come_from():
+    led = EvidenceLedger()
+    led.record("get_issuer_fundamentals", {}, {"issuer": "ORACLE CORP", "ticker": "ORCL",
+               "metrics": {"debt_to_ebitda": {"value_x": 4.9}}, "prior_metrics": {"debt_to_ebitda": {"value_x": 4.0}}})
+    led.record("get_issuer_fundamentals", {}, {"issuer": "INTEL CORP", "ticker": "INTC",
+               "metrics": {"debt_to_ebitda": {"value_x": 3.1}}})
+    led.record("get_pnl_attribution", {}, {"by_sector": {"Banking": {"spread_usd_mm": -0.2, "total_usd_mm": 0.4}}})
+    ora = run(led, "a - b", "x", a=("E1", "metrics.debt_to_ebitda.value_x"), b=("E1", "prior_metrics.debt_to_ebitda.value_x"))
+    assert ora["issuer"] == "ORACLE CORP" and ora["ticker"] == "ORCL" and ora["value_x"] == 0.9
+    led.record("calc", {}, ora)                                                     # E4
+    mixed = run(led, "a - b", "x", a=("E1", "metrics.debt_to_ebitda.value_x"), b=("E2", "metrics.debt_to_ebitda.value_x"))
+    assert "issuer" not in mixed                                                    # two issuers: no record
+    bank = run(led, "s / t * 100", "pct", s=("E3", "by_sector.Banking.spread_usd_mm"), t=("E3", "by_sector.Banking.total_usd_mm"))
+    assert bank["sector"] == "Banking"
+    assert C.record_labels(led.get("E1")["output"], "metrics") == {}                # an object: many values
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = lambda who, cites: verify_claim(
+        Claim(f"{who} debt/EBITDA rose 0.9x", 0.9, "x", entity=who, cited_evidence=cites), ev).status
+    assert claim("Oracle", ("E4",)) == "verified"
+    assert claim("Intel", ("E4",)) == "mismatch"            # wrong company no longer passes
+    assert claim("Oracle", ("E1", "E4")) == "verified"      # citing the record too no longer fails

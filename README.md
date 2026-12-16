@@ -161,7 +161,7 @@ P&L 12-10 -> 12-11: +$1.088mm = roll +0.443 / curve +2.909 / Treasury basis -1.5
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT; LLM_* settings and a key for the agents
-pytest -q                         # 284 tests, no network or API key needed
+pytest -q                         # 285 tests, no network or API key needed
 python -m fimon.cli all           # fetch -> validate -> fund-level check -> risk -> changes -> credit
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (attribution needs two)
 python -m fimon.cli brief --date 2026-12-11   # agents write reports/<date>/brief.md and summary.pptx

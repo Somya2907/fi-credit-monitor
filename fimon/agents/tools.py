@@ -331,7 +331,7 @@ def get_issuer_fundamentals(st: EngineState, issuer: str) -> dict:
 
 def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label: str) -> dict:
     """Evaluate `expression` over ledger references (see Calc). Raises CalcError."""
-    env, echo = {}, []
+    env, echo, records = {}, [], []
     for name, spec in inputs.items():
         if not name.isidentifier() or name in _calc.FUNCS:
             raise _calc.CalcError(f"input name {name!r} must be an identifier other than a function name")
@@ -343,6 +343,7 @@ def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label
         except _calc.CalcError as e:
             raise _calc.CalcError(f"{name} = {spec['ref']}.{spec['path']}: {e}") from None
         env[name] = _calc.bind(raw, _calc.ref_unit(entry["output"], keys))
+        records.append(_calc.record_labels(entry["output"], spec["path"]))
         val, u = env[name]
         shown = {"symbol": name, "ref": spec["ref"], "path": spec["path"]}
         if u == _calc.LABEL:
@@ -356,7 +357,10 @@ def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label
         value = int(round(value))
     else:
         value = round(value, _calc.DECIMALS[unit])
-    return {"label": label, "expression": expression, _calc.value_key(unit): value, "inputs": echo}
+    # The result belongs to a record (issuer, sector) only if every input is that record's
+    # own value; then it carries the record's labels, so the verifier binds it to that name.
+    same = records[0] if records[0] and all(r == records[0] for r in records) else {}
+    return {"label": label, "expression": expression, **same, _calc.value_key(unit): value, "inputs": echo}
 
 
 TOOLS = {

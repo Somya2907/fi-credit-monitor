@@ -17,7 +17,7 @@ import ast
 import math
 import re
 
-from ..verify.verifier import _field_unit
+from ..verify.verifier import _ENTITY_FIELDS, _field_unit
 
 UNITS = ("usd_mm", "usd", "usd_bn", "bp", "pct", "x", "y", "count")
 FUNCS = ("abs", "min", "max", "sum", "mean", "count", "count_pos", "count_neg", "round")
@@ -27,6 +27,8 @@ _MONEY = {"usd": 0, "usd_mm": 6, "usd_bn": 9}
 _SCALE = {1000: 3, 1e6: 6, 1e9: 9}
 _INDEX = re.compile(r"\[(\*|-?\d+)\]")
 SCALAR, RATIO, LABEL = "scalar", "ratio", "label"
+# Dicts whose keys name a record (the verifier labels their values by key)
+_KEYED = {"by_sector": "sector", "by_asset_type": "asset_type", "pnl_by_asset_type_usd_mm": "asset_type"}
 
 
 class CalcError(ValueError):
@@ -38,7 +40,19 @@ def resolve(output, path: str):
     """Value at `path` in a tool output. Keys are matched longest first, so keys that
     contain dots ("0.5") work; [N] indexes a list, [*] maps the rest over every item.
     Returns (value, keys) where keys are the dict keys walked (for the unit)."""
-    obj, rest, keys = output, path.strip(), []
+    value, keys, _ = _walk(output, path)
+    return value, keys
+
+
+def record_labels(output, path: str) -> dict:
+    """The record a referenced value belongs to, as the verifier would label it:
+    entity fields (issuer, ticker, sector, ...) of the innermost dict on the path that has
+    any, or the key under by_sector / by_asset_type. Empty for [*] (one label per item)."""
+    return _walk(output, path)[2]
+
+
+def _walk(output, path: str):
+    obj, rest, keys, labels = output, path.strip(), [], {}
     while rest:
         if rest.startswith("["):
             m = _INDEX.match(rest)
@@ -49,7 +63,7 @@ def resolve(output, path: str):
             rest = rest[m.end():].removeprefix(".")
             if m[1] == "*":
                 found = [resolve(item, rest) if rest else (item, []) for item in obj]
-                return [v for v, _ in found], keys + (found[0][1] if found else _keys_of(rest))
+                return [v for v, _ in found], keys + (found[0][1] if found else _keys_of(rest)), {}
             try:
                 obj = obj[int(m[1])]
             except IndexError:
@@ -57,13 +71,18 @@ def resolve(output, path: str):
             continue
         if not isinstance(obj, dict):
             raise CalcError(f"{rest!r}: not an object")
+        labels = {k: obj[k] for k in _ENTITY_FIELDS if obj.get(k)} or labels
         hits = [k for k in map(str, obj) if rest == k or rest.startswith(k + ".") or rest.startswith(k + "[")]
         if not hits:
             raise CalcError(f"no key {rest!r}; keys here: {list(obj)[:25]}")
         k = max(hits, key=len)
+        if keys and keys[-1] in _KEYED:
+            labels = {_KEYED[keys[-1]]: k}
         obj, rest = obj[k], rest[len(k):].removeprefix(".")
         keys.append(k)
-    return obj, keys
+    if isinstance(obj, dict):                   # an object stands for the list of its values
+        labels = {}
+    return obj, keys, labels
 
 
 def _keys_of(rest: str) -> list[str]:
