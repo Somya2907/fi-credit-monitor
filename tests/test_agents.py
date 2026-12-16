@@ -58,6 +58,9 @@ ARGS = {
     "run_scenario": {"name": "rates +100bp"}, "get_hedge": {},
     "get_relative_value": {"peer_group": "sector"}, "get_credit_watchlist": {},
     "get_issuer_fundamentals": {"issuer": "acm"},
+    "calc": {"expression": "curve + basis", "unit": "usd_mm", "label": "curve plus basis P&L",
+             "inputs": {"curve": {"ref": "E2", "path": "portfolio.curve_usd_mm"},
+                        "basis": {"ref": "E2", "path": "portfolio.basis_usd_mm"}}},
 }
 
 
@@ -71,8 +74,8 @@ def test_every_tool_returns_plain_json_and_is_recorded(state):
     ids = [e["id"] for e in tb.ledger.entries]
     assert ids == [f"E{i}" for i in range(1, len(ARGS) + 1)]
     e = tb.ledger.entries[0]
-    assert set(e) == {"id", "run_id", "tool", "args", "output", "timestamp"}
-    assert e["run_id"] == tb.ledger.run_id and g.n_tool_calls == len(ARGS)
+    assert set(e) == {"id", "run_id", "tool", "args", "output", "source", "as_of", "timestamp"}
+    assert e["run_id"] == tb.ledger.run_id and g.n_tool_calls == len(ARGS) - 1 and g.n_calc_calls == 1
 
 
 def test_tool_numbers_come_from_the_engine(state):
@@ -401,7 +404,8 @@ def test_rendered_brief_has_evidence_index_and_blocked_banner(state):
     res, tb, _ = run(state, monitor_turns() + bad)
     md = render_brief(state, tb.ledger, res)
     assert md.startswith(f"# Daily portfolio brief: {D1}") and "Not published (blocked)" in md
-    assert "- **E1** `get_pnl_attribution()`" in md and "Failed checks:" in md
+    assert f"- **E1** `get_pnl_attribution()`: iShares" in md and f"as of {D0} to {D1}" in md
+    assert "Failed checks:" in md
     assert "Run health: " in md and "data as of" in md and "Data check" not in md
     md = render_brief(state, tb.ledger, {**res, "data_check": {"as_of": str(D1), "warnings": ["curve is stale"]}})
     assert "> **Data check:** Curve is stale." in md and md.rstrip().endswith("1 data warning*")

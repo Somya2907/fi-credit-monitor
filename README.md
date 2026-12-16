@@ -66,7 +66,8 @@ flowchart LR
   - Issuer leverage and coverage from SEC 10-K XBRL data, with the source of every number recorded.
 - **Agents** (`fimon/agents/`): a LangGraph graph (monitor → tools → writer → verifier).
   - Tools return JSON with the unit in every key name.
-  - Each tool call becomes a ledger entry that the brief cites.
+  - Each tool call becomes a ledger entry that the brief cites, with its data source and as-of date.
+  - Derived figures (a difference, a share, a count) come from a `calc` tool that evaluates an expression over references to earlier entries, never typed-in numbers, and checks units. Its result is a ledger entry like any other. *Not yet exercised in a live brief.*
 - **Verifier** (`fimon/verify/`)
   - **Code checks** numbers, units, directions and entities. It checks ranges and group statements ("front end unchanged") across every tenor they cover, and also checks mixed-basis moves and superlatives.
   - **A separate model** (Claude Sonnet 4.6; the writer is Claude Opus 4.6) identifies which field each number refers to, and judges whether the cited evidence supports each causal claim.
@@ -160,7 +161,7 @@ P&L 12-10 -> 12-11: +$1.088mm = roll +0.443 / curve +2.909 / Treasury basis -1.5
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env              # add your email for SEC_USER_AGENT; LLM_* settings and a key for the agents
-pytest -q                         # 262 tests, no network or API key needed
+pytest -q                         # 284 tests, no network or API key needed
 python -m fimon.cli all           # fetch -> validate -> fund-level check -> risk -> changes -> credit
 python -m fimon.cli fetch --date 2026-12-10   # backfill a past business day (attribution needs two)
 python -m fimon.cli brief --date 2026-12-11   # agents write reports/<date>/brief.md and summary.pptx

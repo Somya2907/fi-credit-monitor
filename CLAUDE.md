@@ -41,7 +41,8 @@ fimon/credit/issuer_map.csv  hand-checked overrides for the top 40 issuers (rela
 fimon/credit/fundamentals.py 10-K XBRL metrics with provenance, YoY changes, watchlist flags
 fimon/agents/state.py   EngineState: day-1 Portfolio + day0->day1 Attribution + credit.json, built once per brief
 fimon/agents/tools.py   tools (pure fns -> JSON, unit in key names), arg schemas, Toolbox (guard, timeout, ledger)
-fimon/agents/ledger.py  EvidenceLedger (E1, E2, ...) and RunGuard (12 calls, repeat stop, cost cap)
+fimon/agents/ledger.py  EvidenceLedger (E1, E2, ..., with source + as_of) and RunGuard (12 calls + 4 calc, repeat stop, cost cap)
+fimon/agents/calc.py    calc: safe ast evaluator over ledger references, unit tracking (writer cites calc entries for derived figures)
 fimon/agents/graph.py   LangGraph: monitor <-> tools -> writer -> verify (max 2 revisions) -> publish | blocked
 fimon/verify/claims.py    literal numeric anchors, citations and structured claim context
 fimon/verify/verifier.py  field/unit/value, entity, direction, range-scope and group checks against the ledger; causal judge
@@ -107,6 +108,7 @@ data/sample/            186-bond real sample for offline work (git-ignored)
 - **Slide QA:** LibreOffice isn't installed; `qlmanage -t -s 1800 -o <dir> deck.pptx` renders a PNG (it substitutes a serif font for Calibri/Cambria, so widths are approximate). Rendered table rows are ~0.3", so the layout uses 0.3" rows.
 - **Dashboard claim marks:** a claim's `before` is the verifier parser's context with citations and labels ("2s10s") blanked out, so it is not a substring of the brief. `api.anchor_spans` re-runs `extract_numbers` on the sentence and marks the n-th occurrence. Older run records have no `before`; claims then map in text order. pandas wrote bare `NaN` into some report JSON: `api.clean` turns it into null, because browsers reject NaN in JSON.
 - **Dashboard QA:** headless Chrome works for screenshots (`--headless=new --screenshot --virtual-time-budget=6000`). For clicks, start Chrome with `--remote-debugging-port` and drive it over CDP with Node 24's built-in WebSocket; no Playwright or Puppeteer is installed.
+- **calc output must stay verifier-readable:** the result key is `value_<unit>` (`value` for a count), inputs are echoed as a list under `symbol` (not `name`, an entity field), and model text goes under `label`/`expression`, never a `_TEXT_FIELDS` key (`notes`, `rules`, `universe`, `description`), whose numbers would become evidence. There is no $k unit: usd/1000 is rejected. Provenance (`source`, `as_of`) is stored beside `output` in the ledger entry, so the verifier ignores it.
 - **Analytic DV01 vs full-reval DV01** differ by about 1% (yield-based vs curve-based). That's expected, and the README should explain it.
 
 ## Full-universe reference numbers (3,442 bonds, 2026-12-11, prior snapshot 2026-12-10)

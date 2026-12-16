@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field, ValidationError
 from ..engine.movers import curve_change, top_spread_movers as _movers
 from ..engine.relval import relative_value
 from ..engine.risk import STANDARD_SCENARIOS, Scenario
-from .ledger import EvidenceLedger, GuardStop, RunGuard
+from . import calc as _calc
+from .ledger import CALC, CalcBudgetReached, EvidenceLedger, GuardStop, RunGuard
 from .state import EngineState
 
 TOOL_TIMEOUT_S = 120
@@ -95,6 +96,29 @@ class GetIssuerFundamentals(BaseModel):
     """10-K fundamentals for one issuer (latest fiscal year, prior year and changes), each with
     its XBRL tag, fiscal period, filing date and accession number."""
     issuer: str = Field(description="ticker (e.g. 'ORCL') or issuer name as other tools return it")
+
+
+class CalcInput(BaseModel):
+    ref: str = Field(pattern=r"^E\d+$", description="evidence id, e.g. 'E2'")
+    path: str = Field(min_length=1, max_length=160, description=(
+        "key path in that entry's output: dots between keys, [N] for a list item, [*] for every "
+        "item, e.g. 'portfolio.curve_usd_mm', 'widest[0].change_bp', 'watchlist[*].issuer', "
+        "'tenor_change_bp' (an object counts as the list of its values)"))
+
+
+class Calc(BaseModel):
+    """Arithmetic over numbers already in the evidence, for a figure the brief needs that no
+    tool returns: a difference or sum of components, a share of a total, a count. Inputs are
+    references to earlier evidence entries, never typed-in numbers. The result is a new
+    evidence entry the brief can cite. Allowed: + - * / ( ), abs, min, max, sum, mean, round,
+    count (items in a list), count_pos and count_neg (positive or negative numbers in a list),
+    and the constants 0, 1, 2, 100, 1000, 1e6, 1e9 for scaling. Units are checked: add only
+    like units; x/1e6 turns usd into usd_mm; (a/b)*100 is pct."""
+    expression: str = Field(max_length=200, description="e.g. 'curve - basis', 'count_neg(t)', 'spread / total * 100'")
+    inputs: dict[str, CalcInput] = Field(min_length=1, max_length=8, description="names used in the expression")
+    unit: Literal["usd_mm", "usd", "usd_bn", "bp", "pct", "x", "y", "count"] = Field(
+        description="unit of the result; must agree with the inputs")
+    label: str = Field(min_length=3, max_length=120, description="what the figure is, in words")
 
 
 # --------------------------------------------------------------------------- tools
@@ -305,6 +329,36 @@ def get_issuer_fundamentals(st: EngineState, issuer: str) -> dict:
     }
 
 
+def calc(ledger: EvidenceLedger, expression: str, inputs: dict, unit: str, label: str) -> dict:
+    """Evaluate `expression` over ledger references (see Calc). Raises CalcError."""
+    env, echo = {}, []
+    for name, spec in inputs.items():
+        if not name.isidentifier() or name in _calc.FUNCS:
+            raise _calc.CalcError(f"input name {name!r} must be an identifier other than a function name")
+        entry = ledger.get(spec["ref"])
+        if entry is None:
+            raise _calc.CalcError(f"no evidence entry {spec['ref']}")
+        try:
+            raw, keys = _calc.resolve(entry["output"], spec["path"])
+        except _calc.CalcError as e:
+            raise _calc.CalcError(f"{name} = {spec['ref']}.{spec['path']}: {e}") from None
+        env[name] = _calc.bind(raw, _calc.ref_unit(entry["output"], keys))
+        val, u = env[name]
+        shown = {"symbol": name, "ref": spec["ref"], "path": spec["path"]}
+        if u == _calc.LABEL:
+            shown["kind"] = f"list of {len(val)} items"
+        else:
+            shown[_calc.value_key(u, isinstance(val, list))] = val
+        echo.append(shown)
+    value, inferred = _calc.evaluate(expression, env)
+    _calc.check_unit(inferred, unit)
+    if unit == "count":
+        value = int(round(value))
+    else:
+        value = round(value, _calc.DECIMALS[unit])
+    return {"label": label, "expression": expression, _calc.value_key(unit): value, "inputs": echo}
+
+
 TOOLS = {
     "get_portfolio_summary": (GetPortfolioSummary, get_portfolio_summary),
     "get_pnl_attribution": (GetPnlAttribution, get_pnl_attribution),
@@ -315,7 +369,39 @@ TOOLS = {
     "get_relative_value": (GetRelativeValue, get_relative_value),
     "get_credit_watchlist": (GetCreditWatchlist, get_credit_watchlist),
     "get_issuer_fundamentals": (GetIssuerFundamentals, get_issuer_fundamentals),
+    CALC: (Calc, calc),          # runs on the ledger, not the engine state (Toolbox.call)
 }
+
+
+# --------------------------------------------------------------------------- provenance
+ENGINE_SOURCE = "iShares LQD and GOVT holdings with the US Treasury par yield curve, valued by the QuantLib engine"
+CURVE_SOURCE = "US Treasury daily par yield curve (CMT)"
+CREDIT_SOURCE = "SEC XBRL companyfacts (latest 10-K) for LQD's largest issuers"
+
+
+def _dates(st: EngineState, d) -> str:
+    m = (st.data or {}).get(d.isoformat()) or {}
+    h, c = m.get("holdings_as_of"), m.get("curve_date")
+    if h and c and h != c:
+        return f"holdings {h}, curve {c}"
+    return h or c or d.isoformat()
+
+
+def provenance(st: EngineState, ledger: EvidenceLedger, name: str, args: dict, out: dict) -> dict:
+    """Where an entry's numbers come from, and as of when: shown in the brief's evidence index."""
+    if name == CALC:
+        refs = list(dict.fromkeys(i["ref"] for i in args["inputs"].values()))
+        dates = list(dict.fromkeys(e.get("as_of") for r in refs if (e := ledger.get(r)) and e.get("as_of")))
+        return {"source": f"computed by calc from {', '.join(refs)}", "as_of": "; ".join(dates) or None}
+    span = f"{_dates(st, st.prev)} to {_dates(st, st.as_of)}"
+    if name == "get_curve_change":
+        return {"source": CURVE_SOURCE, "as_of": span}
+    if name in ("get_pnl_attribution", "top_spread_movers"):
+        return {"source": ENGINE_SOURCE, "as_of": span}
+    if name in ("get_credit_watchlist", "get_issuer_fundamentals"):
+        fy = f"; 10-K fiscal year ending {out['fiscal_year_end']}" if out.get("fiscal_year_end") else ""
+        return {"source": CREDIT_SOURCE, "as_of": f"LQD weights {(st.credit or {}).get('as_of')}{fy}"}
+    return {"source": ENGINE_SOURCE, "as_of": _dates(st, st.as_of)}
 
 
 def tool_schemas() -> list[dict]:
@@ -348,7 +434,10 @@ class Toolbox:
         """Returns {"evidence_id", "output"} or {"error"}. Raises GuardStop when the
         monitor must stop (budget reached, or a repeated call)."""
         args = args or {}
-        self.guard.before_tool(name, args)          # may raise GuardStop
+        try:
+            self.guard.before_tool(name, args)      # may raise GuardStop
+        except CalcBudgetReached as e:
+            return self._error(name, args, str(e))
         if name not in self.tools:
             return self._error(name, args, f"unknown tool; available: {sorted(self.tools)}")
         schema, fn = self.tools[name]
@@ -356,6 +445,12 @@ class Toolbox:
             parsed = schema.model_validate(args).model_dump(exclude_unset=True)
         except ValidationError as e:
             return self._error(name, args, f"invalid arguments: {e.errors(include_url=False)}")
+        if fn is calc:                              # pure arithmetic on the ledger: no thread
+            try:
+                out = calc(self.ledger, **parsed)
+            except _calc.CalcError as e:
+                return self._error(name, args, f"calc: {e}")
+            return self._record(name, args, out)
         fut = self._pool.submit(self._run, fn, parsed)
         try:
             out = fut.result(timeout=self.timeout_s)
@@ -370,7 +465,11 @@ class Toolbox:
             json.dumps(out, allow_nan=False)        # tools must return plain, valid JSON
         except (TypeError, ValueError) as e:
             return self._error(name, args, f"tool output is not valid JSON: {e}")
-        return {"evidence_id": self.ledger.record(name, args, out), "output": out}
+        return self._record(name, args, out)
+
+    def _record(self, name, args, out):
+        prov = provenance(self.state, self.ledger, name, args, out)
+        return {"evidence_id": self.ledger.record(name, args, out, prov), "output": out}
 
     def _error(self, name, args, msg):
         self.errors.append({"tool": name, "args": args, "error": msg})

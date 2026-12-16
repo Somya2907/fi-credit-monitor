@@ -13,12 +13,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MAX_TOOL_CALLS = 12
+MAX_CALC_CALLS = 4          # calc has its own budget: it reads the ledger, not the engine
 COST_CAP_USD = 0.25
+CALC = "calc"
 
 
 class GuardStop(Exception):
     """Stops the monitor's tool loop; the run continues to the writer with the
     evidence gathered so far."""
+
+
+class CalcBudgetReached(Exception):
+    """No calc calls left; the monitor may still call data tools."""
 
 
 class CostCapExceeded(Exception):
@@ -34,10 +40,11 @@ class EvidenceLedger:
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     entries: list[dict] = field(default_factory=list)
 
-    def record(self, tool: str, args: dict, output: dict) -> str:
+    def record(self, tool: str, args: dict, output: dict, provenance: dict | None = None) -> str:
+        """provenance: {"source", "as_of"}, kept beside the output (the verifier reads only output)."""
         eid = f"E{len(self.entries) + 1}"
         self.entries.append({"id": eid, "run_id": self.run_id, "tool": tool, "args": args or {},
-                             "output": output,
+                             "output": output, **(provenance or {}),
                              "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         return eid
 
@@ -46,7 +53,8 @@ class EvidenceLedger:
 
     def for_prompt(self) -> str:
         """Entries as the writer sees them (no run id or timestamp)."""
-        return json.dumps([{k: e[k] for k in ("id", "tool", "args", "output")} for e in self.entries],
+        keys = ("id", "tool", "args", "source", "as_of", "output")
+        return json.dumps([{k: e[k] for k in keys if k in e} for e in self.entries],
                           separators=(",", ":"), default=str)
 
     def save(self, path: Path) -> None:
@@ -62,10 +70,12 @@ class RunGuard:
     price_in_per_mtok: float
     price_out_per_mtok: float
     max_tool_calls: int = MAX_TOOL_CALLS
+    max_calc_calls: int = MAX_CALC_CALLS
     cost_cap_usd: float = COST_CAP_USD
     cache_read_multiplier: float = 1.0
     cache_write_multiplier: float = 1.0
     n_tool_calls: int = 0
+    n_calc_calls: int = 0
     n_llm_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
@@ -94,6 +104,13 @@ class RunGuard:
         key = (name, canonical_args(args))
         if key in self._seen:
             self._stop(f"repeated call: {name}({canonical_args(args)}) was already called")
+        if name == CALC:
+            if self.n_calc_calls >= self.max_calc_calls:
+                self.events.append(f"calc budget reached ({self.max_calc_calls})")
+                raise CalcBudgetReached(f"calc budget reached ({self.max_calc_calls} calls)")
+            self._seen.add(key)
+            self.n_calc_calls += 1
+            return
         if self.n_tool_calls >= self.max_tool_calls:
             self._stop(f"tool-call budget reached ({self.max_tool_calls})")
         self._seen.add(key)
@@ -141,10 +158,11 @@ class RunGuard:
         self.llm_calls.append(call)
 
     def report(self) -> dict:
-        return {"n_tool_calls": self.n_tool_calls, "n_llm_calls": self.n_llm_calls,
+        return {"n_tool_calls": self.n_tool_calls, "n_calc_calls": self.n_calc_calls, "n_llm_calls": self.n_llm_calls,
                 "tokens_in": self.tokens_in, "tokens_out": self.tokens_out,
                 "cache_read": self.cache_read, "cache_creation": self.cache_creation,
                 "llm_calls": self.llm_calls,
                 "cost_usd": round(self.cost_usd, 6), "usage_estimated": self.usage_estimated,
                 "cost_cap_usd": self.cost_cap_usd, "max_tool_calls": self.max_tool_calls,
+                "max_calc_calls": self.max_calc_calls,
                 "events": self.events}

@@ -538,6 +538,7 @@ VIEWS.brief = async (el) => {
     if (!e) { panel.innerHTML = back + `<div class="empty">${esc(id)} is not in the ledger.</div>`; return; }
     const args = Object.entries(e.args || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ");
     panel.innerHTML = back + `<h3>${esc(e.id)} · <code>${esc(e.tool)}(${esc(args)})</code></h3>
+      ${e.source ? `<p class="note"><b>Source:</b> ${esc(e.source)}${e.as_of ? ` · <b>as of</b> ${esc(e.as_of)}` : ""}</p>` : ""}
       <p class="note">Tool output recorded in the evidence ledger (run ${esc(e.run_id)}). The brief may cite only these values.</p>
       <pre class="json">${jsonHTML(e.output, highlight)}</pre>`;
   };

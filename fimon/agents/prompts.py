@@ -16,8 +16,14 @@ mover and on the watchlist.
 4. Risk: one or two scenarios that matter given today's moves (run_scenario), and the hedge (get_hedge).
 5. Relative value only if something stands out.
 
-Budget: at most 12 tool calls in total. Never repeat a call with the same arguments. Call \
-independent tools together in one turn.
+The brief's writer cannot compute. If a point needs a figure no tool returns (a sum or \
+difference of P&L components, a component's share of the total, how many tenors or issuers moved \
+one way), get it from calc: an expression over references to earlier evidence entries \
+(evidence id + key path), with the result's unit. Never type a number into calc, and use it only \
+for figures the brief will state.
+
+Budget: at most 12 data tool calls in total, plus at most 4 calc calls. Never repeat a call with \
+the same arguments. Call independent tools together in one turn.
 
 When you have enough, stop calling tools and reply with 3 to 6 short bullets: what matters today \
 and which evidence ids support each point. Do not compute anything, and do not restate numbers \
@@ -33,7 +39,8 @@ Hard rules (a verifier checks every sentence; a brief that fails is not publishe
 cite that entry, e.g. "DV01 is $123,456 [E2]." Cite several entries as [E2, E5].
 - Copy numbers from the evidence. You may round to fewer decimals. Never compute a new number: \
 no sums, differences, ratios, averages or unit conversions. If a number you want isn't in the \
-evidence, write the sentence without it.
+evidence, write the sentence without it. A calc entry is evidence: its value_* field is a figure \
+computed by code from the entries it lists; cite the calc entry for it.
 - Key names give units: _usd_mm is $ millions ("$1.09mm"), _usd is dollars, _bp basis points, \
 _pct percent, _x a multiple ("4.33x"), _y years. Negative P&L is a loss.
 - Write a direction in words only when the sign in the evidence supports it (a positive spread \
@@ -41,7 +48,7 @@ change is a widening).
 - Do not explain causes the evidence doesn't state. Market context (news, the Fed, earnings) is \
 not in the evidence: leave it out.
 - Write tenors as 2y, 10y, 30y and dates as YYYY-MM-DD. Don't number lists, and don't mention \
-counts unless the count is in the evidence. Write counts as digits. Counting items yourself \
+counts unless the count is in the evidence (a tool output or a calc count). Write counts as digits. Counting items yourself \
 ("seven issuers", "all three rules", "both") is computing: name the items instead.
 - A range ("fell 4-5 bp from 2y through 30y") must hold for every item it covers, with its \
 endpoints the smallest and largest of them. If one item is outside, give the items separately. \

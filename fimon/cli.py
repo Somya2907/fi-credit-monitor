@@ -455,6 +455,16 @@ def _data_as_of(state) -> str:
     return meta.get("holdings_as_of") or state.as_of.isoformat()
 
 
+def _evidence_line(e: dict) -> str:
+    """One line of the brief's evidence index: the call, then where its numbers come from."""
+    if e["tool"] == "calc":
+        call = f"`calc: {e['args'].get('expression')}` ({e['args'].get('label')})"
+    else:
+        call = f"`{e['tool']}({', '.join(f'{k}={v!r}' for k, v in e['args'].items())})`"
+    src = "; ".join(x for x in (e.get("source"), e.get("as_of") and f"as of {e['as_of']}") if x)
+    return f"- **{e['id']}** {call}" + (f": {src}" if src else "")
+
+
 def render_brief(state, ledger, res) -> str:
     """The writer's draft plus a header, data check, evidence index and run-health footer
     (all written by code, not the LLM)."""
@@ -471,8 +481,7 @@ def render_brief(state, ledger, res) -> str:
         head += [f"> **Not published ({res['status']}).**"
                  + (f" {reason[0].upper()}{reason[1:]}." if reason else ""), ""]
     ev = ["", "---", "", "## Evidence", ""]
-    ev += [f"- **{e['id']}** `{e['tool']}({', '.join(f'{k}={v!r}' for k, v in e['args'].items())})`"
-           for e in ledger.entries]
+    ev += [_evidence_line(e) for e in ledger.entries]
     verified = sum(claim["status"] == "verified" for claim in res.get("claims", []))
     ev += ["", f"Verification: {verified}/{len(res.get('claims', []))} claims verified; "
                f"{res['revisions']} revision(s); status {res['status']}."]
