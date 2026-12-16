@@ -656,3 +656,110 @@ def test_little_changed_single_tenor():
     assert claim("The 10y was little changed [E1].", "10y") == "mismatch"
     assert claim("Yields barely moved, and the 6m was unchanged [E1].", "6m") == "mismatch"
     assert claim("The 10y fell, and the 6m was little changed [E1].", "6m") == "verified"
+
+
+# --------------------------------------------------------------------------- live run 5 (2026-12-15)
+def _run5_ledger():
+    led = EvidenceLedger()
+    led.record("get_pnl_attribution", {}, {"portfolio": {"total_usd_mm": 1.088, "curve_usd_mm": 2.909,
+                                                         "basis_usd_mm": -1.558, "spread_usd_mm": -0.706}})
+    led.record("calc", {}, {"label": "curve + basis", "expression": "curve + basis", "signed_value_usd_mm": 1.351,
+                            "inputs": [{"symbol": "curve", "ref": "E1", "path": "portfolio.curve_usd_mm",
+                                        "signed_value_usd_mm": 2.909}]})
+    led.record("calc", {}, {"label": "spread share", "expression": "spread / total * 100", "signed_value_pct": -64.89,
+                            "inputs": [{"symbol": "spread", "ref": "E1", "path": "portfolio.spread_usd_mm",
+                                        "signed_value_usd_mm": -0.706}]})
+    led.record("get_credit_watchlist", {}, {
+        "rules": "debt/EBITDA > 4x, or EBIT/interest < 3x, or debt/EBITDA up > 1x YoY",
+        "watchlist": [{"issuer": "CVS HEALTH", "debt_to_ebitda_x": 6.97, "interest_coverage_x": 1.49,
+                       "debt_to_ebitda_change_yoy_x": 1.75},
+                      {"issuer": "ORACLE", "debt_to_ebitda_x": 4.33, "interest_coverage_x": 4.48,
+                       "debt_to_ebitda_change_yoy_x": 0.45}]})
+    led.record("get_curve_change", {}, {"tenor_change_bp": _DEC11_CURVE, "change_range_bp": {
+        "front_end": {"covers": "1M 2M 3M 4M 6M 1Y", "min_bp": -1.0, "max_bp": 1.0},
+        "belly_and_long_end": {"covers": "2Y 3Y 5Y 7Y 10Y 20Y 30Y", "min_bp": -5.0, "max_bp": -3.0}}})
+    return led
+
+
+@pytest.mark.parametrize("draft, numeric, status", [
+    # the hint names E1's total; the number is the calc result E2 the sentence also cites
+    ("Net rates P&L was +$1.35mm [E1, E2].",
+     [{"anchor": 0, "field": "portfolio.total_usd_mm", "entity": "portfolio net rates", "direction": "up"}], "verified"),
+    ("Net rates P&L was +$1.45mm [E1, E2].",
+     [{"anchor": 0, "field": "portfolio.total_usd_mm", "entity": "portfolio net rates", "direction": "up"}], "mismatch"),
+    # the hint names a $mm field for a % claim
+    ("Spread P&L was –64.89% of the total [E1, E3].",
+     [{"anchor": 0, "field": "inputs.signed_value_usd_mm", "entity": "portfolio", "direction": "down"}], "verified"),
+])
+def test_wrong_field_hint_falls_back_to_the_other_cited_entries(draft, numeric, status):
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": [], "causal": []})
+    findings, _ = verify_draft(draft, _run5_ledger(), invoke)
+    assert [f.status for f in findings] == [status]
+
+
+CVS = ("CVS HEALTH (debt/EBITDA 6.97x, coverage 1.49x) hits the debt/EBITDA > {t}x, EBIT/interest < 3x, "
+       "and debt/EBITDA up > 1x YoY rules [E4].")
+
+
+@pytest.mark.parametrize("threshold, status", [("4", "verified"), ("5", "mismatch")])
+def test_rule_thresholds_are_checked_against_the_rule_text(threshold, status):
+    fields = ["watchlist.debt_to_ebitda_x", "watchlist.interest_coverage_x", "watchlist.debt_to_ebitda_x",
+              "watchlist.interest_coverage_x", "watchlist.debt_to_ebitda_change_yoy_x"]
+    numeric = [{"anchor": i, "field": f, "entity": "CVS HEALTH",
+                **({"scope": ["watchlist.interest_coverage_x"]} if i == 3 else {})} for i, f in enumerate(fields)]
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": [], "causal": []})
+    findings, _ = verify_draft(CVS.format(t=threshold), _run5_ledger(), invoke)
+    assert [f.status for f in findings] == ["verified", "verified", status, "verified", "verified"]
+    assert findings[3].reason == "A threshold quoted from the cited rule text"
+
+
+@pytest.mark.parametrize("low, status", [("3", "verified"), ("4", "mismatch")])
+def test_named_curve_segment_sets_the_scope(low, status):
+    draft = (f"The belly-to-long-end of the Treasury curve rallied {low}–5 bp, with 5y and 10y each falling 5 bp; "
+             "the front end was roughly flat [E5].")
+    with_4m = ["tenor_change_bp.4M", "tenor_change_bp.2Y", "tenor_change_bp.10Y", "tenor_change_bp.30Y"]
+    numeric = [{"anchor": 0, "field": "tenor_change_bp.3Y", "entity": "Treasury curve", "direction": "down", "scope": with_4m},
+               {"anchor": 1, "field": "tenor_change_bp.5Y", "entity": "Treasury curve", "direction": "down", "scope": with_4m},
+               {"anchor": 2, "field": "tenor_change_bp.5Y", "entity": "5y", "direction": "down"}]
+    directional = [{"sentence": 0, "entity": "belly-to-long-end Treasury curve", "direction": "down", "scope": with_4m},
+                   {"sentence": 0, "entity": "Treasury front end", "direction": "flat", "scope": with_4m}]
+    invoke, _ = invoke_responses({"numeric": numeric, "directional": directional, "causal": []})
+    findings, _ = verify_draft(draft, _run5_ledger(), invoke)
+    assert [f.status for f in findings[:2]] == [status, status]
+    assert [f.status for f in findings[2:]] == ["verified"] * 3
+
+
+def test_segment_clause_ignores_citation_digits():
+    """Replay of run 5: the low end "3" of "rallied 3–5 bp" also matched the "[E3]" citation in
+    the front-end clause, so two segments were named and the scope fell back to the extractor's."""
+    from fimon.verify.verifier import _segment_scope, _segments
+
+    segs = _segments({"E3": _run5_ledger().get("E5")["output"]})
+    text = ("- The belly-to-long-end of the Treasury curve rallied 3–5 bp, with 5y and 10y each falling 5 bp; "
+            "the front end was roughly flat [E3].")
+    low = Claim(text, 3, None, entity="Treasury curve", number="3", cited_evidence=("E3",), range_part="low")
+    assert _segment_scope(low, segs) == segs["belly_and_long_end"]
+
+
+def test_offline_recheck_rescores_a_recorded_draft(tmp_path):
+    """evals.recheck re-checks stored claim readings with the current code (no model calls)."""
+    from evals.recheck import compare, recheck_all
+
+    run = tmp_path / "runA"
+    run.mkdir()
+    led = _run5_ledger()
+    led.save(run / "ledger.jsonl")
+    text = CVS.format(t="4")
+    base = {"text": text, "unit": "x", "cited_evidence": ["E4"], "kind": "numeric", "entity": "CVS HEALTH",
+            "direction": None, "range_part": None, "after": ""}
+    claims = [{**base, "number": "4x", "value": 4.0, "field": "watchlist.debt_to_ebitda_x", "before": "debt/EBITDA > ",
+               "status": "mismatch", "reason": "The claimed value is outside the tolerance of the cited field"},
+              {**base, "number": "6.97x", "value": 6.97, "field": "watchlist.debt_to_ebitda_x", "before": "(debt/EBITDA ",
+               "status": "verified", "reason": "The cited field supports the claim"},
+              {**base, "kind": "causal", "status": "unsupported", "reason": "judge said no"}]
+    (run / "brief_run.json").write_text(json.dumps({"status": "blocked", "history": [{"claims": claims}]}))
+    new = recheck_all(tmp_path)
+    assert [s for s, _ in new["runA"][0]] == ["verified", "verified", "unsupported"]   # causal verdict kept
+    old = {"runA": [[[c["status"], c["reason"]] for c in claims]]}
+    changes = compare(old, json.loads(json.dumps(new)), tmp_path)
+    assert [(c["number"], c["was"][0], c["now"][0]) for c in changes] == [("4x", "mismatch", "verified")]

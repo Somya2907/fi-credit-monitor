@@ -294,13 +294,79 @@ def verify_claim(claim: Claim, evidence: dict[str, list[EvidenceValue]],
                               f"({', '.join(claim.cited_evidence)}) have no field {claim.field}")
         return finding
     finding = _check(claim, named, cited, hinted=True)
-    if finding.reason.startswith("The cited record does not match"):
-        # The hint chose the wrong list for this entity (an issuer under "widest" that is
-        # in "tightest"): look for the entity's own record among all cited values.
+    retry = None
+    if finding.reason.startswith(_HINT_MISSES[:2]):
+        # The hint chose the wrong list for this entity (an issuer under "widest" that is in
+        # "tightest"), or a field in another unit: check every cited value, as with no hint.
         retry = _check(claim, cited, cited, hinted=False)
+    elif finding.reason.startswith(_HINT_MISSES[2]):
+        # The hinted field holds another value. Look only in the sentence's other cited entries
+        # ("net rates gain of +$1.35mm [E1, E11]" hinted at E1's total, the number is E11's): a
+        # wrong value for the hinted record itself ("the 30y fell 5 bp") must not be rescued by
+        # another field of the same entry.
+        hinted = {id(item) for item in named}
+        others = [item for eid in claim.cited_evidence if not any(id(i) in hinted for i in evidence[eid])
+                  for item in evidence[eid]]
+        retry = _check(claim, others, cited, hinted=False) if others else None
+    if retry is not None:
         if retry.status == "verified":
             return retry
     return finding
+
+
+_HINT_MISSES = ("The cited record does not match", "The cited output has no matching field and unit",
+                "The claimed value is outside the tolerance")
+
+# ---- rule thresholds quoted from a rule text ("hits the debt/EBITDA > 4x rule")
+_COMPARATOR = re.compile(r"(?:[<>≤≥]=?|\b(?:more|less|greater|fewer)\s+than|\babove|\bbelow|\bover|\bunder|"
+                         r"\bexceed\w*)\s*[$+−-]?\s*$", re.IGNORECASE)
+
+
+def _threshold(claim: Claim, evidence: dict[str, list[EvidenceValue]]) -> Finding | None:
+    """A number after a comparator that a cited rule text states ('debt/EBITDA > 4x' in the
+    watchlist's rules) is the rule's threshold, not a measured value of the record."""
+    if claim.value is None or not _COMPARATOR.search(claim.before) or not claim.cited_evidence:
+        return None
+    texts = [item for eid in claim.cited_evidence for item in evidence.get(eid, [])
+             if item.field.rsplit(".", 1)[-1] in _TEXT_FIELDS and item.unit == claim.unit]
+    if any(abs(item.value - claim.value) < 1e-9 for item in texts):
+        return Finding(replace(claim, field=next(i.field for i in texts if abs(i.value - claim.value) < 1e-9)),
+                       "verified", "A threshold quoted from the cited rule text")
+    return None
+
+
+# ---- curve segments named in the text ("the belly-to-long-end", "the front end")
+_SEGMENT_STOP = {"and", "to", "the", "of"}
+
+
+def _segments(outputs: dict[str, dict]) -> dict[str, list[str]]:
+    """Curve segments of cited curve outputs, with the tenor fields each covers."""
+    out = {}
+    for output in outputs.values():
+        for seg, r in (output.get("change_range_bp") or {}).items():
+            if isinstance(r, dict) and r.get("covers"):
+                out[seg] = [f"tenor_change_bp.{t}" for t in str(r["covers"]).split()]
+    return out
+
+
+def _segment_scope(claim: Claim, segments: dict[str, list[str]]) -> list[str] | None:
+    """The fields of the one segment the claim names: by its entity, or else by the clause
+    that holds its number. None when no single segment is named."""
+    def named(text: str) -> list[str]:
+        words = {_singular(w) for w in re.findall(r"[a-z]+", text.casefold())}
+        return [seg for seg in segments
+                if all(_singular(w) in words for w in seg.split("_") if w not in _SEGMENT_STOP)]
+    if claim.entity and len(hits := named(claim.entity)) == 1:
+        return segments[hits[0]]
+    # the number as a token: "3" must not match the citation "[E3]" of another clause
+    token = re.compile(rf"(?<![\w.]){re.escape(claim.number)}(?![\w.])") if claim.number else None
+    clauses = [c for c in re.split(r";|\bwhile\b|\bwhereas\b|\bbut\b", claim.text)
+               if token.search(c)] if token else []
+    if claim.kind == "direction":
+        own, _ = _group_clause(claim)
+        clauses = [own] if own else []
+    found = {seg for c in clauses for seg in named(c)}
+    return segments[found.pop()] if len(found) == 1 else None
 
 
 def _range_span(low: Claim, high: Claim) -> tuple[float, float] | None:
@@ -712,6 +778,8 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
         return [Finding(Claim(draft), "unsupported",
                         f"Invalid or incomplete structured claim extraction ({_brief_error(error)})")], None
 
+    outputs = {e["id"]: e["output"] for e in ledger.entries}
+    cited_segments = lambda c: _segments({eid: outputs[eid] for eid in c.cited_evidence if eid in outputs})
     findings, done = [], set()
     for idx, (line, claim) in enumerate(anchors):
         if idx in done:
@@ -721,6 +789,12 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             continue
         context = contexts[idx]
         claim = replace(claim, field=context.field, entity=context.entity, direction=context.direction)
+        if threshold := _threshold(claim, evidence):
+            findings.append(threshold)
+            continue
+        segment = _segment_scope(claim, cited_segments(claim))
+        if segment:
+            context = context.model_copy(update={"scope": segment})   # the curve tool's own tenors
         # What the text says next to the number outranks the extractor's reading.
         if tenor := wording.bound_tenor(claim.before, claim.after):
             claim = replace(claim, entity=tenor)
@@ -742,7 +816,7 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
             other = contexts[idx + 1]
             high = replace(anchors[idx + 1][1], field=other.field, entity=other.entity,
                            direction=claim.direction if verb else other.direction or claim.direction)
-            ranged = verify_range(claim, high, [*context.scope, *other.scope], evidence)
+            ranged = verify_range(claim, high, segment or [*context.scope, *other.scope], evidence)
             if ranged:
                 findings.extend(ranged)
                 done.add(idx + 1)
@@ -774,7 +848,8 @@ def verify_draft(draft: str, ledger: EvidenceLedger, invoke) -> tuple[list[Findi
         line = lines[context.sentence]
         claim = Claim(line, entity=context.entity, direction=context.direction, cited_evidence=citations(line),
                       field=context.field, kind="direction")
-        findings.append(verify_group(claim, context.scope, evidence) or verify_claim(claim, evidence))
+        scope = _segment_scope(claim, cited_segments(claim)) or context.scope
+        findings.append(verify_group(claim, scope, evidence) or verify_claim(claim, evidence))
 
     findings.extend(_wording_findings(lines, evidence, {e['id']: e['output'] for e in ledger.entries}))
     causal = set(extraction.causal) | {idx for idx, line in enumerate(lines) if has_causal_language(line)}
