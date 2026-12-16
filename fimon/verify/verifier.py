@@ -193,6 +193,42 @@ def _direction(value: float) -> str:
     return "up" if value > 0 else "down" if value < 0 else "flat"
 
 
+# "little changed", "broadly unchanged": a flat claim that allows small moves. Plain
+# "unchanged" / "flat" stays exact (at the tool's rounding).
+_NEAR_FLAT = re.compile(r"\b(?:little|barely|hardly)\s+(?:changed|moved)\b|\bbarely\s+budged\b|"
+                        r"\b(?:broadly|roughly|largely|essentially|nearly|mostly|about)\s+(?:unchanged|flat|steady)\b",
+                        re.IGNORECASE)
+NEAR_FLAT_BP = 1.0
+
+
+def _moves(item: EvidenceValue, direction: str, near_flat: bool) -> bool:
+    if direction == "flat" and near_flat and item.unit == "bp":
+        return abs(item.value) <= NEAR_FLAT_BP + 1e-9
+    return _direction(item.value) == direction
+
+
+def _near_flat(claim: Claim) -> bool:
+    """A hedged flat word in the claim's own clause: the clause naming the group or the
+    entity, or the whole sentence if it has one clause. "Yields barely moved; ... other tenors
+    were unchanged": the hedge does not reach the strict "unchanged"."""
+    own, _ = _group_clause(claim)
+    if own is not None:
+        return bool(_NEAR_FLAT.search(own))
+    clauses = [c for c in re.split(r"[;,]|\bwhile\b|\bwhereas\b|\bbut\b", claim.text) if c.strip()]
+    hedged = [c for c in clauses if _NEAR_FLAT.search(c)]
+    if not hedged:
+        return False
+    entity = (claim.entity or "").casefold().strip()
+    return len(clauses) == 1 or bool(entity) and any(entity in c.casefold() for c in hedged)
+
+
+def _local_subject(claim: Claim) -> str:
+    """The last words before the number since the previous number ("..., as Treasury gains ("):
+    the record the sentence itself attaches to it."""
+    tail = re.split(r"\d", claim.before)[-1]
+    return _entity_key(" ".join(re.findall(r"[A-Za-z&]+", tail)[-3:]))
+
+
 def _matches(claim: Claim, evidence: EvidenceValue) -> bool:
     number = (claim.number or "").replace(",", "")
     decimal = re.search(r"\.(\d+)", number)
@@ -329,16 +365,33 @@ def verify_range(low: Claim, high: Claim, scope: list[str],
     return [Finding(replace(c, field=label), status, reason) for c in (low, high)]
 
 
+def _group_clause(claim: Claim) -> tuple[str | None, list[str]]:
+    """(the clause that names the group, the sentence's other clauses). None when no single
+    clause names the group's words ("front end", "belly and long end", "yields")."""
+    clauses = [c for c in re.split(r";|\bwhile\b|\bwhereas\b|\bbut\b", claim.text) if c.strip()]
+    words = [w for w in re.findall(r"[a-z]+", (claim.entity or "").casefold()) if len(w) > 3 and w not in _TENOR_WORDS]
+    named = [c for c in clauses if words and all(w in c.casefold() for w in words)]
+    if len(named) == 1:
+        return named[0], [c for c in clauses if c is not named[0]]
+    return None, clauses
+
+
 def _group_span(claim: Claim) -> tuple[float, float] | None:
-    """The tenors a group statement covers, when its clause names them. The clause is the only
-    one with a span, or the one that names the group ('belly and long end ... (2y through 30y);
-    the front end ... (1M through 1y)'). None when that is ambiguous."""
-    clauses = [c for c in re.split(r";|\bwhile\b|\bwhereas\b", claim.text) if wording.tenor_span(c)]
-    if len(clauses) > 1 and claim.entity:
-        words = [w for w in re.findall(r"[a-z]+", claim.entity.casefold()) if len(w) > 3 and w not in _TENOR_WORDS]
-        named = [c for c in clauses if words and all(w in c.casefold() for w in words)]
-        clauses = named if len(named) == 1 else []
-    return wording.tenor_span(clauses[0]) if len(clauses) == 1 else None
+    """The tenors a group statement covers, when its clause names them: the clause that names
+    the group ('belly and long end ... (2y through 30y); the front end ... (1M through 1y)'), or
+    else the only clause with a span. A span in another clause is not the group's: "rallied
+    from 2y through 30y; front-end tenors were little changed" names no span for the front end."""
+    own, others = _group_clause(claim)
+    if own is not None:
+        return wording.tenor_span(own)
+    spans = [c for c in others if wording.tenor_span(c)]
+    return wording.tenor_span(spans[0]) if len(spans) == 1 else None
+
+
+def _excluded_spans(claim: Claim) -> list[tuple[float, float]]:
+    """Spans the sentence gives to other clauses: their tenors are not in this group."""
+    own, others = _group_clause(claim)
+    return [sp for c in others if (sp := wording.tenor_span(c))] if own is not None else []
 
 
 def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[EvidenceValue]]) -> Finding | None:
@@ -359,6 +412,10 @@ def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[Eviden
                    and span[0] - 1e-9 <= y <= span[1] + 1e-9]
         if len(in_span) >= 2:
             values = in_span
+    elif excluded := _excluded_spans(claim):
+        inside = lambda y: any(lo - 1e-9 <= y <= hi + 1e-9 for lo, hi in excluded)
+        values = [item for item in values if (y := wording.tenor_years(item.field.rsplit(".", 1)[-1])) is None
+                  or not inside(y)]
     if len(values) < 2:
         return None
     claim = replace(claim, field=f"group of {len(values)} fields")
@@ -370,10 +427,13 @@ def verify_group(claim: Claim, scope: list[str], evidence: dict[str, list[Eviden
             return Finding(claim, "mismatch", f"{outside[0].field} = {outside[0].value} is outside "
                                               f"'unchanged to {far:+g} bp'")
         return Finding(claim, "verified", f"All {len(values)} fields lie between 0 and {far:+g} bp")
+    near = _near_flat(claim)
     for item in values:
-        if _direction(item.value) != claim.direction:
-            return Finding(claim, "mismatch", f"{item.field} = {item.value} does not move {claim.direction}")
-    return Finding(claim, "verified", f"All {len(values)} fields of the group move {claim.direction}")
+        if not _moves(item, claim.direction, near):
+            return Finding(claim, "mismatch", f"{item.field} = {item.value} does not move {claim.direction}"
+                                              + (f" (within {NEAR_FLAT_BP:g} bp)" if near and claim.direction == "flat" else ""))
+    what = f"stay within {NEAR_FLAT_BP:g} bp" if near and claim.direction == "flat" else f"move {claim.direction}"
+    return Finding(claim, "verified", f"All {len(values)} fields of the group {what}")
 
 
 def _identities(item: EvidenceValue) -> list[str]:
@@ -415,6 +475,10 @@ def _check(claim: Claim, candidates: list[EvidenceValue], cited: list[EvidenceVa
             # match it; issuer and sector records stay strict (the branch below).
             labeled = [item for item in candidates if any(_entity_matches(entity, l) for l in _identities(item))]
             generic = any(_same_name(entity, g) or _entity_matches(entity, g) for g in _GENERIC_LABELS)
+            if not labeled and generic and (local := _local_subject(claim)):
+                # The extractor gave the aggregate ("Portfolio") but the words at the number name
+                # an asset type ("as Treasury gains (+$17.58mm)"): the sentence's own words decide.
+                labeled = [item for item in candidates if any(_entity_matches(local, l) for l in _identities(item))]
             matched = labeled or ([item for item in candidates if not _identities(item)] if generic else candidates)
         else:
             matched = [item for item in candidates
@@ -431,8 +495,9 @@ def _check(claim: Claim, candidates: list[EvidenceValue], cited: list[EvidenceVa
         # the level itself; both levels are still checked as values.
         claim = replace(claim, direction=None)
     if claim.direction:
+        near = _near_flat(claim)
         candidates = [item for item in candidates
-                      if _SIGNED_FIELD.search(item.field) and _direction(item.value) == claim.direction]
+                      if _SIGNED_FIELD.search(item.field) and _moves(item, claim.direction, near)]
         if not candidates:
             return Finding(claim, "mismatch", "The claimed direction disagrees with the signed evidence")
     if claim.value is not None and not any(_matches(claim, item) for item in candidates):

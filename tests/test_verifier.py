@@ -592,3 +592,67 @@ def test_tenor_in_brackets_binds_only_when_alone():
     assert wording.bound_tenor("little changed at −1 bp to ", " (1M thr") is None
     assert wording.bound_tenor("ranging from ", " (≈1y) t") == "≈1y"
     assert wording.bound_tenor("x ", " (10y) [") == "10y"
+
+
+# Live run 2026-12-15 (Dec 11 data): tenor changes as the curve tool returned them
+_DEC11_CURVE = dict(zip(["1M", "2M", "3M", "4M", "6M", "1Y", "2Y", "3Y", "5Y", "7Y", "10Y", "20Y", "30Y"],
+                        [0.0, 0.0, 1.0, 0.0, 1.0, -1.0, -4.0, -3.0, -5.0, -4.0, -5.0, -5.0, -4.0]))
+_FRONT = [f"tenor_change_bp.{t}" for t in ("1M", "2M", "3M", "4M", "6M", "1Y", "2Y")]
+
+
+@pytest.mark.parametrize("sentence, curve, status", [
+    # the live false alarm: the 2y-30y span belongs to the other clause, and ±1 bp is "little changed"
+    ("- Rates rallied –3 to –5 bp from 2y through 30y; front-end tenors were little changed [E3].", {}, "verified"),
+    # plain "unchanged" stays exact: the 3M and 6M rose 1 bp
+    ("- Rates rallied –3 to –5 bp from 2y through 30y; front-end tenors were unchanged [E3].", {}, "mismatch"),
+    # "little changed" is not a licence: a 3 bp move at the front end still fails
+    ("- Rates rallied –3 to –5 bp from 2y through 30y; front-end tenors were little changed [E3].", {"3M": 3.0}, "mismatch"),
+    # without the other clause's span, the 2y stays in the extractor's front end and fails
+    ("- Front-end tenors were little changed [E3].", {}, "mismatch"),
+    # a hedge in another clause does not loosen this clause's plain "unchanged" (eval sentence)
+    ("- CMT par yields barely moved; the 10y fell 5 bp, while the front-end tenors were unchanged [E3].",
+     {"2Y": 0.0}, "mismatch"),
+])
+def test_front_end_group_excludes_other_clauses_span(sentence, curve, status):
+    from fimon.verify.verifier import verify_group
+
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, {"tenor_change_bp": _DEC11_CURVE | curve})
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = Claim(sentence, entity="Treasury front end", direction="flat", cited_evidence=("E1",), kind="direction")
+    assert verify_group(claim, _FRONT, ev).status == status
+
+
+@pytest.mark.parametrize("before, value, field, status", [
+    # the live false alarm: extractor entity "Portfolio", but the words at the number name the asset type
+    ("2.42mm, as Treasury gains (", 17.58, "pnl_by_asset_type_usd_mm.treasury", "verified"),
+    ("than offset corporate losses (", -5.16, "pnl_by_asset_type_usd_mm.corporate", "verified"),
+    # a portfolio claim on an asset-type number still fails
+    ("A risk-off scenario costs the portfolio ", -5.16, "pnl_by_asset_type_usd_mm.corporate", "mismatch"),
+    # the words name the other asset type: still fails
+    ("2.42mm, as Treasury gains (", -5.16, "pnl_by_asset_type_usd_mm.corporate", "mismatch"),
+    # the portfolio total is unaffected
+    ("A risk-off scenario nets ", 12.42, "pnl_usd_mm", "verified"),
+])
+def test_asset_type_named_at_the_number_overrides_generic_entity(before, value, field, status):
+    led = EvidenceLedger()
+    led.record("run_scenario", {"name": "risk-off"},
+               {"pnl_usd_mm": 12.42, "pnl_by_asset_type_usd_mm": {"treasury": 17.58, "corporate": -5.16}})
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = Claim("A risk-off scenario nets +$12.42mm, as Treasury gains (+$17.58mm) more than offset "
+                  "corporate losses (–$5.16mm) [E1].", value, "usd_mm", entity="Portfolio", field=field,
+                  number=f"{value:+}", cited_evidence=("E1",), before=before)
+    assert verify_claim(claim, ev).status == status
+
+
+def test_little_changed_single_tenor():
+    led = EvidenceLedger()
+    led.record("get_curve_change", {}, {"tenor_change_bp": {"6M": 1.0, "10Y": -5.0}})
+    ev = {e["id"]: _values(e["output"]) for e in led.entries}
+    claim = lambda text, tenor: verify_claim(Claim(text, entity=tenor, direction="flat", kind="direction",
+                                                   field=f"tenor_change_bp.{tenor.upper()}", cited_evidence=("E1",)), ev).status
+    assert claim("The 6m was little changed [E1].", "6m") == "verified"
+    assert claim("The 6m was unchanged [E1].", "6m") == "mismatch"
+    assert claim("The 10y was little changed [E1].", "10y") == "mismatch"
+    assert claim("Yields barely moved, and the 6m was unchanged [E1].", "6m") == "mismatch"
+    assert claim("The 10y fell, and the 6m was little changed [E1].", "6m") == "verified"
