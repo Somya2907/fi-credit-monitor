@@ -90,7 +90,8 @@ def test_spread_shock_hits_only_corporates(port):
     assert r["pnl_by_type"]["corporate"] < 0
 
 
-def test_parse_real_ishares_layout():
+def test_parse_ishares_layout():
+    # Synthetic values in the real file layout (8 header lines, blank, table, blank, notice).
     text = (Path(__file__).parent / "fixtures" / "ishares_snippet.csv").read_text()
     as_of, df = parse_ishares_csv(text, "GOVT")
     assert as_of == date(2026, 12, 11)
