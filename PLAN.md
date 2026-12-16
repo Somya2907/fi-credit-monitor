@@ -96,7 +96,7 @@ Work top to bottom. Each task has acceptance criteria. Don't start a task until 
 
 - [x] **README:** Evaluation first (engine validation, verifier catch rate and false alarms, tool-use accuracy, run health), then architecture diagram, data sources, limitations (model card), quick start. *(Done 2026-12-14; detail moved to `docs/engine.md` and `docs/agents.md`.)*
 - [ ] **2-minute demo** (screen recording): run `all`, open the brief, show a blocked claim, show the eval table.
-- [ ] **Push to GitHub** (public). Check one more time that no data files are tracked.
+- [x] **Push to GitHub** (public). Check one more time that no data files are tracked. *(Done 2026-12-15: github.com/Somya2907/fi-credit-monitor. Before the push, history was rewritten once: the iShares test fixture replaced with synthetic values in every commit, author email set to the GitHub no-reply address.)*
 - [x] **Resume bullets** with real numbers *(drafted in chat 2026-12-14, not stored in the repo)*, e.g.
   - "Built a QuantLib risk engine on live Treasury curves and ~3,400 real LQD/GOVT holdings; matched iShares-published YTM/duration on X% of bonds (MAE Ybp), with key-rate DV01, CS01, full-revaluation scenarios and bucket hedging"
   - "Built LangGraph agents that write daily portfolio briefs from tool outputs only; a claim verifier caught Z% of injected errors at W% false alarms, with LangSmith tracing of cost, latency and failures"
